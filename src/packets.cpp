@@ -1,0 +1,433 @@
+#include "packets.h"
+
+#include "appearance.h"
+#include "head_mask_config.h"
+#include "wear.h"
+
+#include <bit>
+#include <concepts>
+#include <cmath>
+#include <stdexcept>
+#include <utility>
+
+namespace enderskull::protocol {
+namespace {
+
+constexpr std::uint64_t kInvisible = 1U << 5;
+constexpr std::uint32_t kUnknownPlatform = 0xffffffffU;
+constexpr std::uint32_t kPlayerListColor = 0xffc0c0c0U;
+constexpr float kHitbox = 0.001F;
+
+enum class Metadata : std::uint8_t {
+    Flags = 0,
+    Scale = 38,
+    MarkVariant = 43,
+    Width = 53,
+    Height = 54,
+    Flags2 = 91,
+};
+
+enum class MetadataType : std::uint8_t {
+    Int = 2,
+    Float = 3,
+    Long = 7,
+};
+
+constexpr std::string_view kResourcePatch = R"({"geometry":{"default":"geometry.enderskull.head"}})";
+// Adapted from Geyser's skull geometry (see LICENSE).
+constexpr std::string_view kGeometry = R"json({
+    "format_version":"1.10.0",
+    "geometry.enderskull.head":{
+        "texturewidth":64,"textureheight":64,
+        "visible_bounds_width":2,"visible_bounds_height":1,"visible_bounds_offset":[0,0,0],
+        "bones":[
+            {"name":"head","pivot":[0,24,0],"cubes":[{"origin":[-4,0,-4],"size":[8,8,8],"uv":[0,0]}]},
+            {"name":"hat","parent":"head","pivot":[0,24,0],"cubes":[
+                {"origin":[-4,0,-4],"size":[8,8,8],"uv":[32,0],"inflate":0.5}
+            ]}
+        ]
+    }
+})json";
+
+class Writer {
+  public:
+    void byte(std::uint8_t value)
+    {
+        data_.push_back(std::bit_cast<char>(value));
+    }
+    void zeros(std::size_t count)
+    {
+        data_.append(count, '\0');
+    }
+
+    template <std::unsigned_integral T> void littleEndian(T value)
+    {
+        for (std::size_t i = 0; i < sizeof(T); ++i) {
+            byte(static_cast<std::uint8_t>(value & 0xffU));
+            value = static_cast<T>(value >> 8);
+        }
+    }
+
+    void real(float value)
+    {
+        littleEndian(std::bit_cast<std::uint32_t>(value));
+    }
+
+    void varUInt(std::uint64_t value)
+    {
+        while (value >= 0x80U) {
+            byte(static_cast<std::uint8_t>((value & 0x7fU) | 0x80U));
+            value >>= 7;
+        }
+        byte(static_cast<std::uint8_t>(value));
+    }
+
+    void varInt(std::int64_t value)
+    {
+        const auto bits = static_cast<std::uint64_t>(value);
+        varUInt((bits << 1) ^ (value < 0 ? ~std::uint64_t{0} : 0U));
+    }
+
+    void raw(std::string_view value)
+    {
+        data_.append(value);
+    }
+
+    void blob(std::string_view value)
+    {
+        varUInt(value.size());
+        raw(value);
+    }
+
+    void uuid(const ActorUuid &uuid)
+    {
+        // Bedrock encodes the two halves of an RFC 4122 UUID separately, in little endian.
+        for (const std::size_t half : {0U, 8U}) {
+            for (std::size_t i = 8; i != 0; --i) {
+                byte(uuid[half + i - 1]);
+            }
+        }
+    }
+
+    [[nodiscard]] Packet finish(PacketId id) &&
+    {
+        return {id, std::move(*this).finish()};
+    }
+
+    [[nodiscard]] std::string finish() &&
+    {
+        return std::move(data_);
+    }
+
+  private:
+    std::string data_;
+};
+
+void writeMetadataHeader(Writer &out, Metadata field, MetadataType type)
+{
+    const auto format = static_cast<std::uint8_t>(type);
+    out.varUInt(static_cast<std::uint8_t>(field));
+    // The variant tag and the type byte are distinct fields.
+    out.varUInt(format);
+    out.byte(format);
+}
+
+void writeMetadata(Writer &out, bool spawning, float scale = kPlacedHeadScale, std::int32_t mark = 0)
+{
+    out.varUInt(spawning ? (mark != 0 ? 6 : 5) : 2);
+    writeMetadataHeader(out, Metadata::Flags, MetadataType::Long);
+    out.varInt(spawning ? static_cast<std::int64_t>(kInvisible) : 0);
+    writeMetadataHeader(out, Metadata::Flags2, MetadataType::Long);
+    out.varInt(0);
+    if (spawning) {
+        writeMetadataHeader(out, Metadata::Scale, MetadataType::Float);
+        out.real(scale);
+        if (mark != 0) {
+            writeMetadataHeader(out, Metadata::MarkVariant, MetadataType::Int);
+            out.varInt(mark);
+        }
+        writeMetadataHeader(out, Metadata::Width, MetadataType::Float);
+        out.real(kHitbox);
+        writeMetadataHeader(out, Metadata::Height, MetadataType::Float);
+        out.real(kHitbox);
+    }
+}
+
+void writeSkin(Writer &out, std::string_view skin_id, std::string_view rgba, std::string_view version)
+{
+    const int width = textureWidth(rgba.size());
+    if (width == 0) {
+        throw std::invalid_argument("Invalid head texture size");
+    }
+    out.blob(skin_id);
+    out.blob(kResourcePatch);
+    out.littleEndian(static_cast<std::uint32_t>(width));
+    out.littleEndian(static_cast<std::uint32_t>(width));
+    out.blob(rgba);
+    out.varUInt(0);  // Animations
+    out.zeros(8);    // No cape image dimensions
+    out.blob({});
+    out.blob(kGeometry);
+    out.blob(version);
+    out.blob({});  // Animation data
+    out.blob({});  // Cape ID
+    out.blob(skin_id);
+    out.byte(1);                         // Wide arms (unused by head geometry)
+    out.littleEndian(std::uint32_t{0});  // Skin color
+    out.varUInt(0);                      // Persona pieces
+    out.varUInt(0);                      // Persona tint colors
+    out.byte(1);                         // Premium geometry
+    out.zeros(4);                        // Other appearance flags
+    out.blob("true");                    // Client-side skin trust for this synthetic head actor
+    out.blob({});                        // Profile hash
+}
+
+void writeAbilities(Writer &out, ActorId actor)
+{
+    out.littleEndian(static_cast<std::uint64_t>(actor));
+    out.byte(1);     // Member
+    out.byte(0);     // No elevated command permission
+    out.varUInt(1);  // One Base ability layer, no abilities set
+    out.littleEndian(std::uint16_t{1});
+    out.zeros(8);
+    out.real(0.05F);
+    out.real(1.0F);
+    out.real(0.1F);
+}
+
+}  // namespace
+
+bool supports(std::string_view version) noexcept
+{
+    if (version.starts_with("1.")) {
+        version.remove_prefix(2);
+    }
+    return version == kGameVersion ||
+           (version.starts_with(kGameVersion) && version[kGameVersion.size()] == '.');
+}
+
+namespace {
+
+Packet addPlayer(const ActorUuid &uuid, ActorId actor, Point position, float yaw, float scale,
+                 std::int32_t mark = 0, float pitch = 0.0F)
+{
+    Writer add;
+    add.uuid(uuid);
+    add.blob({});  // Nameless, local to the viewer
+    add.varUInt(static_cast<std::uint64_t>(actor));
+    add.blob({});  // Platform chat ID
+    add.real(position.x);
+    add.real(position.y);
+    add.real(position.z);
+    add.zeros(12);  // Stationary
+    add.real(pitch);
+    add.real(yaw);
+    add.real(yaw);
+    add.zeros(8);   // Air NetworkItemStackDescriptor
+    add.varInt(0);  // Survival
+    writeMetadata(add, true, scale, mark);
+    add.zeros(2);  // Empty actor property arrays
+    writeAbilities(add, actor);
+    add.varUInt(0);  // No actor links
+    add.byte(0);     // No PassengerOfBlockArguments (2225)
+    add.blob({});    // Device ID
+    add.littleEndian(kUnknownPlatform);
+    return std::move(add).finish(PacketId::AddPlayer);
+}
+
+template <typename WriteSkin>
+Packet listPlayer(const ActorUuid &uuid, ActorId actor, std::string_view label, WriteSkin write_skin)
+{
+    Writer out;
+    out.varUInt(1);  // One entry
+    out.varUInt(1);  // Add variant
+    out.byte(0);     // Add action
+    out.uuid(uuid);
+    out.varInt(actor);
+    out.blob(label);
+    out.blob({});  // XUID
+    out.blob({});  // PlayFab ID
+    out.blob({});  // Platform online ID
+    out.littleEndian(kUnknownPlatform);
+    write_skin(out);
+    out.zeros(3);  // Is teacher, host, sub-client
+    out.littleEndian(kPlayerListColor);
+    return std::move(out).finish(PacketId::PlayerList);
+}
+
+void writeAvatarSkin(Writer &out, const AvatarAppearance &appearance, std::string_view id = {})
+{
+    out.blob(id.empty() ? std::string_view(appearance.skin_id) : id);
+    out.raw(appearance.before_full_id);  // Leave the resource patch, geometry, RGBA and animations intact.
+    out.blob(id.empty() ? std::string_view(appearance.full_id) : id);
+    out.raw(appearance.after_full_id);  // Includes the original Persona and tint information.
+    out.raw(kUntrustedAvatarTail);      // Non-primary, no override, untrusted, empty profile hash.
+}
+
+Packet unlistPlayer(const ActorUuid &uuid)
+{
+    Writer out;
+    out.varUInt(1);
+    out.varUInt(0);  // Remove variant
+    out.byte(1);     // Remove action, not RemoveActor
+    out.uuid(uuid);
+    return std::move(out).finish(PacketId::PlayerList);
+}
+
+}  // namespace
+
+std::array<Packet, 3> spawn(const ActorUuid &uuid, ActorId actor, Point position, float yaw,
+                            std::string_view skin_key, std::string_view rgba, std::string_view version)
+{
+    return {addPlayer(uuid, actor, position, yaw, kPlacedHeadScale),
+            listPlayer(
+                uuid, actor, {},
+                [&](Writer &out) { writeSkin(out, "enderskull:" + std::string(skin_key), rgba, version); }),
+            unlistPlayer(uuid)};
+}
+
+std::array<Packet, 2> spawnAvatar(const ActorUuid &uuid, ActorId actor, Point position, float yaw,
+                                  const AvatarAppearance &appearance, AvatarSkinIds ids, AvatarForm form)
+{
+    const auto id = ids == AvatarSkinIds::Preview ? avatarSkinId(appearance.before_full_id,
+                                                                 appearance.after_full_id, appearance.persona)
+                                                  : std::string{};
+    // Preload the skin, spawn hidden, and keep the list entry for the whole preview.
+    return {listPlayer(uuid, actor, "EnderSkull Preview",
+                       [&](Writer &out) { writeAvatarSkin(out, appearance, id); }),
+            addPlayer(uuid, actor, position, yaw, 1.0F, form == AvatarForm::Head ? kHeadMaskMark : 0)};
+}
+
+std::string serializePersonaSkin(const AvatarAppearance &appearance, std::string_view key)
+{
+    Writer out;
+    writeAvatarSkin(out, appearance, key);
+    return std::move(out).finish();
+}
+
+std::array<Packet, 2> spawnPlacedPersona(const ActorUuid &uuid, ActorId actor, BlockPos pos, Facing facing,
+                                         std::string_view serialized_skin, PersonaPlacement mode)
+{
+    const bool animated = mode == PersonaPlacement::Animated;
+    const auto origin = animated ? animatedPersonaPosition(pos, facing) : personaPosition(pos, facing);
+    return {listPlayer(uuid, actor, {}, [&](Writer &out) { out.raw(serialized_skin); }),
+            addPlayer(uuid, actor, origin, facing.yaw, animated ? kAnimatedPersonaScale : kPlacedHeadScale,
+                      animated ? 0 : kPlacedHeadMark)};
+}
+
+std::array<Packet, 2> spawnWornPersona(const ActorUuid &uuid, ActorId actor, const WearPose &pose,
+                                       std::string_view serialized_skin)
+{
+    return {listPlayer(uuid, actor, {}, [&](Writer &out) { out.raw(serialized_skin); }),
+            addPlayer(uuid, actor, pose.origin, pose.yaw, kAnimatedPersonaScale, 0, pose.pitch)};
+}
+
+Packet moveWornPersona(ActorId actor, const WearPose &pose)
+{
+    constexpr float wire_height = 1.62F;  // MovePlayer uses the unscaled eye height; AddPlayer uses the origin.
+    Writer out;
+    out.varUInt(static_cast<std::uint64_t>(actor));
+    out.real(pose.origin.x);
+    out.real(pose.origin.y + wire_height);
+    out.real(pose.origin.z);
+    out.real(pose.pitch);
+    out.real(pose.yaw);
+    out.real(pose.yaw);  // The small avatar's body and head turn together.
+    out.zeros(5);  // Normal, not grounded, no link, no teleport payload, no predicted input tick.
+    return std::move(out).finish(PacketId::MovePlayer);
+}
+
+namespace {
+
+std::optional<std::uint64_t> readVarUInt(std::string_view &payload)
+{
+    std::uint64_t value = 0;
+    for (unsigned shift = 0; shift < 64 && !payload.empty(); shift += 7) {
+        const auto byte = static_cast<std::uint8_t>(payload.front());
+        payload.remove_prefix(1);
+        if (shift == 63 && byte > 1U) {
+            return std::nullopt;
+        }
+        value |= static_cast<std::uint64_t>(byte & 0x7fU) << shift;
+        if ((byte & 0x80U) == 0) {
+            return value;
+        }
+    }
+    return std::nullopt;
+}
+
+}  // namespace
+
+std::optional<std::uint64_t> addedPlayerRuntimeId(std::string_view payload)
+{
+    if (payload.size() < 16) {
+        return std::nullopt;
+    }
+    payload.remove_prefix(16);  // UUID
+    const auto name_length = readVarUInt(payload);
+    if (!name_length || *name_length > payload.size()) {
+        return std::nullopt;
+    }
+    payload.remove_prefix(static_cast<std::size_t>(*name_length));
+    return readVarUInt(payload);
+}
+
+std::optional<std::uint64_t> armorOwnerRuntimeId(std::string_view payload)
+{
+    const auto id = readVarUInt(payload);
+    // Runtime ID is followed by five descriptors, each at least one byte (air).
+    return id && *id != 0 && payload.size() >= 5 ? id : std::nullopt;
+}
+
+std::optional<ActorId> removedActorId(std::string_view payload)
+{
+    const auto bits = readVarUInt(payload);
+    if (!bits || !payload.empty()) {
+        return std::nullopt;
+    }
+    return std::bit_cast<ActorId>((*bits >> 1U) ^ (0U - (*bits & 1U)));
+}
+
+std::array<Packet, 3> animatePersonaHead(ActorId actor)
+{
+    const auto clip = [actor](std::string_view animation, std::string_view controller) {
+        Writer out;
+        out.blob(animation);
+        out.blob("default");
+        out.blob("0");
+        out.littleEndian(std::uint32_t{13});  // Molang version, protocol 2225
+        out.blob(controller);
+        out.real(0.0F);
+        out.varUInt(1);
+        out.varUInt(static_cast<std::uint64_t>(actor));
+        return std::move(out).finish(PacketId::AnimateEntity);
+    };
+    // The old horse clip offsets the tiny model scale; two independent v2 tracks add a cover margin.
+    constexpr std::string_view widen = "animation.horse.v2.baby_transform";
+    return {clip("animation.horse.baby_transform", "__runtime_controller"),
+            clip(widen, "esk_fit_a"), clip(widen, "esk_fit_b")};
+}
+
+std::array<Packet, 2> despawnAvatar(const ActorUuid &uuid, ActorId actor)
+{
+    return {remove(actor), unlistPlayer(uuid)};
+}
+
+Packet reveal(ActorId actor)
+{
+    Writer out;
+    out.varUInt(static_cast<std::uint64_t>(actor));
+    writeMetadata(out, false);
+    out.zeros(2);    // Empty actor property arrays
+    out.varUInt(0);  // Tick
+    return std::move(out).finish(PacketId::SetActorData);
+}
+
+Packet remove(ActorId actor)
+{
+    Writer out;
+    out.varInt(actor);
+    return std::move(out).finish(PacketId::RemoveActor);
+}
+
+}  // namespace enderskull::protocol

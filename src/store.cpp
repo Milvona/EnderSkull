@@ -1,0 +1,256 @@
+#include "store.h"
+
+#include "appearance.h"
+
+#include <format>
+#include <sqlite3.h>
+#include <stdexcept>
+
+namespace enderskull {
+namespace {
+
+// The NBT key and the heads table remain compatible with the prototype.
+constexpr auto kSchema = R"sql(
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE IF NOT EXISTS skins (id TEXT PRIMARY KEY, rgba BLOB NOT NULL);
+    CREATE TABLE IF NOT EXISTS heads (
+        dim TEXT, x INTEGER, y INTEGER, z INTEGER,
+        skin TEXT NOT NULL REFERENCES skins(id),
+        yaw REAL NOT NULL, dx INTEGER NOT NULL, dz INTEGER NOT NULL,
+        PRIMARY KEY (dim, x, z, y)
+    );
+)sql";
+
+constexpr auto kChunkHeads = R"sql(
+    SELECT x, y, z, skin, yaw, dx, dz
+      FROM heads
+     WHERE dim=?1 AND x BETWEEN ?2 AND ?2+15 AND z BETWEEN ?3 AND ?3+15
+)sql";
+
+void check(sqlite3 *db, int result, std::string_view operation)
+{
+    if (result != SQLITE_OK) {
+        const char *message = db ? sqlite3_errmsg(db) : sqlite3_errstr(result);
+        throw std::runtime_error(std::format("SQLite {}: {}", operation, message));
+    }
+}
+
+class Statement {
+  public:
+    Statement(sqlite3 *db, const char *sql) : db_(db)
+    {
+        sqlite3_stmt *statement = nullptr;
+        const auto result = sqlite3_prepare_v2(db, sql, -1, &statement, nullptr);
+        statement_.reset(statement);
+        check(db, result, "prepare");
+    }
+
+    void bind(int index, std::string_view value) const
+    {
+        const auto result =
+            sqlite3_bind_text64(get(), index, value.data(), value.size(), SQLITE_TRANSIENT, SQLITE_UTF8);
+        check(db_, result, "bind text");
+    }
+
+    void bind(int index, int value) const
+    {
+        check(db_, sqlite3_bind_int(get(), index, value), "bind integer");
+    }
+    void bind(int index, double value) const
+    {
+        check(db_, sqlite3_bind_double(get(), index, value), "bind real");
+    }
+
+    void bindBlob(int index, std::string_view value) const
+    {
+        check(db_, sqlite3_bind_blob64(get(), index, value.data(), value.size(), SQLITE_TRANSIENT),
+              "bind blob");
+    }
+
+    [[nodiscard]] bool next() const
+    {
+        const auto result = sqlite3_step(get());
+        if (result == SQLITE_ROW) {
+            return true;
+        }
+        if (result != SQLITE_DONE) {
+            check(db_, result, "step");
+        }
+        return false;
+    }
+
+    void execute() const
+    {
+        if (next()) {
+            throw std::logic_error("Unexpected SQLite result row");
+        }
+    }
+
+    [[nodiscard]] int integer(int idx) const
+    {
+        return sqlite3_column_int(get(), idx);
+    }
+    [[nodiscard]] double real(int idx) const
+    {
+        return sqlite3_column_double(get(), idx);
+    }
+
+    [[nodiscard]] std::string text(int idx) const
+    {
+        const auto *value = reinterpret_cast<const char *>(sqlite3_column_text(get(), idx));
+        return columnString(idx, value);
+    }
+
+    [[nodiscard]] std::string blob(int idx) const
+    {
+        const auto *value = static_cast<const char *>(sqlite3_column_blob(get(), idx));
+        return columnString(idx, value);
+    }
+
+  private:
+    [[nodiscard]] sqlite3_stmt *get() const
+    {
+        return statement_.get();
+    }
+
+    [[nodiscard]] std::string columnString(int idx, const char *value) const
+    {
+        return value ? std::string(value, static_cast<std::size_t>(sqlite3_column_bytes(get(), idx)))
+                     : std::string{};
+    }
+
+    sqlite3 *db_;
+    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> statement_{nullptr, sqlite3_finalize};
+};
+
+void bindPosition(const Statement &stmt, std::string_view dimension, BlockPos pos)
+{
+    stmt.bind(1, dimension);
+    stmt.bind(2, pos.x);
+    stmt.bind(3, pos.y);
+    stmt.bind(4, pos.z);
+}
+
+bool hasPersonaColumn(sqlite3 *db)
+{
+    return Statement(db, "SELECT 1 FROM pragma_table_info('skins') WHERE name='persona_v1'").next();
+}
+
+}  // namespace
+
+void Store::CloseDatabase::operator()(sqlite3 *db) const noexcept
+{
+    sqlite3_close(db);
+}
+
+Store::Store(const std::filesystem::path &path)
+{
+    const auto utf8 = path.u8string();
+    sqlite3 *db = nullptr;
+    const auto result = sqlite3_open_v2(reinterpret_cast<const char *>(utf8.c_str()), &db,
+                                        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr);
+    db_.reset(db);
+    check(db, result, "open");
+    check(db, sqlite3_busy_timeout(db, 100), "set busy timeout");
+    check(db, sqlite3_exec(db, kSchema, nullptr, nullptr, nullptr), "initialize schema");
+    if (!hasPersonaColumn(db)) {
+        check(db, sqlite3_exec(db, "ALTER TABLE skins ADD COLUMN persona_v1 BLOB", nullptr, nullptr, nullptr),
+              "add Persona snapshot column");
+    }
+}
+
+void Store::saveSkin(const Texture &texture)
+{
+    const Statement stmt(db_.get(), "INSERT OR IGNORE INTO skins (id, rgba) VALUES (?1, ?2)");
+    stmt.bind(1, texture.key);
+    stmt.bindBlob(2, texture.rgba);
+    stmt.execute();
+}
+
+std::optional<std::string> Store::savePersona(const AvatarAppearance &appearance)
+{
+    if (!appearance.persona) {
+        return std::nullopt;
+    }
+    auto key = avatarSkinId(appearance.before_full_id, appearance.after_full_id, true);
+    const auto wire = protocol::serializePersonaSkin(appearance, key);
+    if (!validStoredPersona(key, wire)) {
+        return std::nullopt;
+    }
+    // Legacy readers skip an empty RGBA value. The existing placement FK still points to skins.id.
+    const Statement stmt(db_.get(),
+                         "INSERT OR IGNORE INTO skins (id, rgba, persona_v1) VALUES (?1, X'', ?2)");
+    stmt.bind(1, key);
+    stmt.bindBlob(2, wire);
+    stmt.execute();
+    return key;
+}
+
+bool Store::hasSkin(std::string_view key) const
+{
+    const Statement stmt(db_.get(), "SELECT 1 FROM skins WHERE id=?1");
+    stmt.bind(1, key);
+    return stmt.next();
+}
+
+std::optional<std::string> Store::loadSkin(std::string_view key) const
+{
+    const Statement stmt(db_.get(), "SELECT rgba FROM skins WHERE id=?1");
+    stmt.bind(1, key);
+    if (!stmt.next()) {
+        return std::nullopt;
+    }
+    return stmt.blob(0);
+}
+
+std::optional<std::string> Store::loadPersona(std::string_view key) const
+{
+    const Statement stmt(db_.get(),
+                         "SELECT persona_v1 FROM skins WHERE id=?1 AND length(persona_v1) BETWEEN 1 AND ?2");
+    stmt.bind(1, key);
+    stmt.bind(2, static_cast<int>(kMaxStoredPersona));
+    if (!stmt.next()) {
+        return std::nullopt;
+    }
+    auto wire = stmt.blob(0);
+    if (!validStoredPersona(key, wire)) {
+        return std::nullopt;
+    }
+    return wire;
+}
+
+void Store::setHead(std::string_view dimension, BlockPos pos, const Head &head)
+{
+    const Statement stmt(db_.get(), "INSERT OR REPLACE INTO heads (dim, x, y, z, skin, yaw, dx, dz) "
+                                    "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)");
+    bindPosition(stmt, dimension, pos);
+    stmt.bind(5, head.skin_key);
+    stmt.bind(6, static_cast<double>(head.facing.yaw));
+    stmt.bind(7, head.facing.dx);
+    stmt.bind(8, head.facing.dz);
+    stmt.execute();
+}
+
+void Store::eraseHead(std::string_view dimension, BlockPos pos)
+{
+    const Statement stmt(db_.get(), "DELETE FROM heads WHERE dim=?1 AND x=?2 AND y=?3 AND z=?4");
+    bindPosition(stmt, dimension, pos);
+    stmt.execute();
+}
+
+ChunkHeads Store::loadChunk(std::string_view dimension, ChunkPos chunk) const
+{
+    const Statement stmt(db_.get(), kChunkHeads);
+    stmt.bind(1, dimension);
+    stmt.bind(2, chunk.x * 16);
+    stmt.bind(3, chunk.z * 16);
+    ChunkHeads heads;
+    while (stmt.next()) {
+        heads.emplace_back(
+            BlockPos{stmt.integer(0), stmt.integer(1), stmt.integer(2)},
+            Head{stmt.text(3), {static_cast<float>(stmt.real(4)), stmt.integer(5), stmt.integer(6)}});
+    }
+    return heads;
+}
+
+}  // namespace enderskull
