@@ -2,6 +2,7 @@
 #include "bedrock_lookup.h"
 #include "chunk_cache.h"
 #include "java_worker.h"
+#include "messages.h"
 #include "packets.h"
 #include "wear.h"
 
@@ -25,6 +26,8 @@
 
 namespace enderskull {
 namespace {
+
+namespace msg = messages;
 
 constexpr auto kHeadItem = endstone::ItemTypeId::minecraft("player_head");
 constexpr std::string_view kHeadBlock = "minecraft:player_head";
@@ -280,54 +283,65 @@ AvatarAnchor previewAnchor(const endstone::Player &viewer)
             yaw + 180.0F};
 }
 
-void sendUsage(endstone::CommandSender &sender)
+msg::Language serverLanguage(const endstone::Server &server)
 {
-    sender.sendMessage("/ensk — 自己的 Bedrock 头颅");
-    sender.sendMessage("/ensk bedrock [Xbox 昵称] — 在线直接获取；离线需服主开启查询");
-    sender.sendMessage("/ensk java <用户名> — Java 玩家头颅，无需在线");
-    sender.sendMessage("/ensk texture <哈希或 Mojang URL> — Java 材质头颅");
-    sender.sendMessage("/ensk avatar [在线玩家名] — 试验性全身外观预览");
-    sender.sendMessage("/ensk avatar head|full — 切换预览；head 需要服务器下发遮罩资源包");
-    sender.sendMessage("/ensk avatar give [在线玩家名] — 发放可放置的 Persona 头颅");
-    sender.sendMessage("/ensk avatar original|named — 对照当前预览的皮肤 ID；avatar clear 清除");
-    sender.sendMessage("/ensk avatar rejoin — 重连时采集自己当前的外观，不用换肤");
-    sender.sendMessage("将 Persona 头颅放入头盔槽即可佩戴；自定义外观只向旁观者显示。");
+    return msg::fromLocale(server.getLanguage().getLocale());
 }
 
-std::string_view javaErrorText(JavaError error)
+template <typename Phrase, typename... Args>
+void reply(const endstone::CommandSender &sender, const Phrase &phrase, const Args &...args)
+{
+    sender.sendMessage(std::string(phrase.get(serverLanguage(sender.getServer()), args...)));
+}
+
+template <typename Phrase, typename... Args>
+void replyError(const endstone::CommandSender &sender, const Phrase &phrase, const Args &...args)
+{
+    sender.sendErrorMessage(std::string(phrase.get(serverLanguage(sender.getServer()), args...)));
+}
+
+void sendUsage(const endstone::CommandSender &sender)
+{
+    const auto language = serverLanguage(sender.getServer());
+    for (const auto &line : msg::kHelp) {
+        sender.sendMessage(std::string(line.get(language)));
+    }
+}
+
+msg::Text javaErrorText(JavaError error)
 {
     switch (error) {
     case JavaError::UnknownPlayer:
-        return "找不到该 Java 玩家。";
+        return msg::kJavaPlayerNotFound;
     case JavaError::NoSkin:
-        return "该账户没有可用的公开 Java 皮肤。";
+        return msg::kJavaNoSkin;
     case JavaError::MissingTexture:
-        return "找不到该 Mojang 材质。";
+        return msg::kJavaTextureNotFound;
     case JavaError::InvalidTexture:
-        return "该材质不是可用的 64×32 或 64×64 Java 皮肤 PNG。";
+        return msg::kJavaInvalidTexture;
     case JavaError::Unavailable:
-        return "Mojang 查询暂不可用或已超时，请稍后重试。";
+        return msg::kMojangUnavailable;
     }
-    return "查询 Java 皮肤失败。";
+    return msg::kJavaLookupFailed;
 }
 
-std::string_view bedrockErrorText(BedrockError error)
+msg::Text bedrockErrorText(BedrockError error)
 {
     switch (error) {
     case BedrockError::InvalidGamertag:
-        return "请输入完整的 Xbox 昵称；有空格时加双引号，有 #编号时一并输入。";
+        return msg::kInvalidGamertag;
     case BedrockError::UnknownGamertag:
-        return "没有查到该 Xbox 昵称，请核对拼写和 #编号。";
+        return msg::kUnknownGamertag;
     case BedrockError::NoModel:
-        return "已找到 Xbox 账号，但没有可用的公开 Bedrock 模型。";
+        return msg::kNoModel;
     case BedrockError::UnsupportedModel:
-        return "此公开模型的头部格式暂不支持，未用平面头像替代。";
+        return msg::kUnsupportedModel;
     case BedrockError::ResolverUnavailable:
-        return "Xbox 昵称查询暂不可用，请稍后重试。";
+        return msg::kXboxUnavailable;
     case BedrockError::ModelUnavailable:
-        return "公开 Bedrock 模型查询暂不可用或已超时，请稍后重试。";
+        return msg::kModelUnavailable;
     }
-    return "查询 Bedrock 头颅失败。";
+    return msg::kBedrockLookupFailed;
 }
 
 }  // namespace
@@ -339,8 +353,8 @@ class EnderSkullPlugin : public endstone::Plugin {
         auto &server = getServer();
         const auto *level = server.getLevel();
         if (server.getProtocolVersion() != protocol::kVersion || !level) {
-            getLogger().warning("EnderSkull requires a loaded Bedrock {} world (protocol {}).",
-                                protocol::kGameVersion, protocol::kVersion);
+            getLogger().warning(
+                msg::kWorldRequired.get(serverLanguage(server), protocol::kGameVersion, protocol::kVersion));
             return;
         }
 
@@ -349,7 +363,7 @@ class EnderSkullPlugin : public endstone::Plugin {
         std::error_code ec;
         offline_bedrock_ = std::filesystem::is_regular_file(getDataFolder() / "bedrock-offline.enabled", ec);
         if (offline_bedrock_) {
-            getLogger().info("Offline Bedrock lookup enabled (Geyser XUID resolution, Minecraft model).");
+            getLogger().info(msg::kOfflineEnabled.get(serverLanguage(server)));
         }
         for (auto *dimension : level->getDimensions()) {
             const auto id = dimensionKey(*dimension);
@@ -411,7 +425,7 @@ class EnderSkullPlugin : public endstone::Plugin {
             commitPending();
         }
         catch (const std::exception &error) {
-            getLogger().error("Could not save pending EnderSkull changes on shutdown: {}", error.what());
+            getLogger().error(msg::kShutdownSaveFailed.get(serverLanguage(getServer()), error.what()));
         }
         viewers_.clear();
         chunks_.clear();
@@ -429,11 +443,11 @@ class EnderSkullPlugin : public endstone::Plugin {
         }
         auto *player = sender.asPlayer();
         if (!player) {
-            sender.sendErrorMessage("请在游戏内使用该指令。");
+            replyError(sender, msg::kInGameOnly);
             return true;
         }
         if (!store_ || !protocol::supports(player->getGameVersion())) {
-            sender.sendErrorMessage("当前仅支持 Bedrock {}。", protocol::kGameVersion);
+            replyError(sender, msg::kUnsupportedClient, protocol::kGameVersion);
             return true;
         }
 
@@ -465,7 +479,7 @@ class EnderSkullPlugin : public endstone::Plugin {
                 requestBedrock(*player, args[index]);
             }
             else {
-                sender.sendErrorMessage("找不到该在线 Bedrock 玩家。");
+                replyError(sender, msg::kNoOnlinePlayer);
             }
         }
         catch (const std::exception &error) {
@@ -477,8 +491,8 @@ class EnderSkullPlugin : public endstone::Plugin {
   private:
     void reportCreateError(endstone::CommandSender &sender, const std::exception &error)
     {
-        getLogger().error("Could not create EnderSkull: {}", error.what());
-        sender.sendErrorMessage("生成头颅失败，请查看服务端日志。");
+        getLogger().error(msg::kLogCreateFailed.get(serverLanguage(getServer()), error.what()));
+        replyError(sender, msg::kCreateFailed);
     }
 
     void readHelmet(const endstone::Player &player, HelmetWear &state)
@@ -600,14 +614,14 @@ class EnderSkullPlugin : public endstone::Plugin {
         }
         catch (const std::exception &error) {
             had_worn_ = true;
-            getLogger().error("Could not refresh EnderSkull wear: {}", error.what());
+            getLogger().error(msg::kRefreshWearFailed.get(serverLanguage(getServer()), error.what()));
         }
     }
 
     void handleAvatar(endstone::Player &viewer, const std::vector<std::string> &args)
     {
         if (!viewer.hasPermission("enderskull.avatar")) {
-            viewer.sendErrorMessage("你没有外观预览权限。");
+            replyError(viewer, msg::kAvatarPermission);
             return;
         }
         const auto option = args.size() >= 2 ? std::string_view(args[1]) : std::string_view{};
@@ -627,19 +641,18 @@ class EnderSkullPlugin : public endstone::Plugin {
         }
         const auto it = viewers_.find(viewer.getUniqueId());
         if (it == viewers_.end() || it->second.ready_frame > frame_) {
-            viewer.sendErrorMessage("客户端尚未就绪，请稍后重试。");
+            replyError(viewer, msg::kClientNotReady);
             return;
         }
         auto &state = it->second;
         if (clear) {
             clearAvatar(viewer, state);
-            viewer.sendMessage("已清除外观预览或等待请求。");
+            reply(viewer, msg::kAvatarCleared);
             return;
         }
 
         if (form == AvatarForm::Head && !state.head_mask && !give) {
-            viewer.sendErrorMessage(
-                "本次连接未加载必需的 EnderSkull Head Mask 资源包。请检查服务器配置后重连。");
+            replyError(viewer, msg::kHeadMaskRequired);
             return;
         }
         if (give && self && state.avatar) {
@@ -655,24 +668,22 @@ class EnderSkullPlugin : public endstone::Plugin {
 
         const auto *source = rejoin || self ? &viewer : getServer().getPlayer(args[source_index]);
         if (!source) {
-            viewer.sendErrorMessage("找不到该在线 Bedrock 玩家。");
+            replyError(viewer, msg::kNoOnlinePlayer);
             return;
         }
         ensureAvatarListener();
         if (!avatar_capture_.arm(avatarPlayerId(viewer), avatarPlayerId(*source))) {
-            viewer.sendErrorMessage("外观预览采集队列已满，请稍后重试。");
+            replyError(viewer, msg::kAvatarBusy);
             return;
         }
         state.avatar_request.emplace(Clock::now() + (rejoin ? kAvatarRejoinWait : kAvatarWait), ids, form,
                                      rejoin, give);
         removeAvatar(viewer, state);
         if (rejoin) {
-            viewer.sendMessage("请在 60 秒内退出并重进服务器。只采集你当前外观，不需要换肤。");
+            reply(viewer, msg::kAvatarRejoin, kAvatarRejoinWait.count());
         }
         else {
-            viewer.sendMessage(
-                "等待 {} 的皮肤广播（45 秒）。请让来源玩家切换到实验皮肤，或让另一客户端进服。",
-                source->getName());
+            reply(viewer, msg::kAvatarWaiting, source->getName(), kAvatarWait.count());
         }
     }
 
@@ -758,7 +769,7 @@ class EnderSkullPlugin : public endstone::Plugin {
         }
         if (now >= state.avatar_request->expires) {
             clearAvatar(viewer, state);
-            viewer.sendErrorMessage("未收到该玩家可用的外观广播。请重新请求并让来源玩家切换皮肤。");
+            replyError(viewer, msg::kAvatarTimeout);
             return;
         }
         if (state.avatar_request->rejoin) {
@@ -772,7 +783,7 @@ class EnderSkullPlugin : public endstone::Plugin {
         const auto request = *state.avatar_request;
         state.avatar_request.reset();
         if (request.form == AvatarForm::Head && !state.head_mask && !request.give) {
-            viewer.sendErrorMessage("重连时未加载头部遮罩资源包，未生成 Persona 头颅或预览。");
+            replyError(viewer, msg::kRejoinNoHeadMask);
             return;
         }
         if (request.give) {
@@ -803,41 +814,43 @@ class EnderSkullPlugin : public endstone::Plugin {
         for (const auto &packet : packets) {
             send(viewer, packet);
         }
-        viewer.sendMessage("已发送 {} {}预览（{}，60 秒）。仅你可见，不写入存档。",
-                           appearance->persona ? "Persona" : "Bedrock",
-                           form == AvatarForm::Head ? "头部" : "全身",
-                           ids == AvatarSkinIds::Original ? "原 ID" : "独立 ID");
+        const auto language = serverLanguage(getServer());
+        const auto detail = (form == AvatarForm::Head ? msg::kHeadOnly : msg::kFullBody).get(language);
+        const auto skin_id =
+            (ids == AvatarSkinIds::Original ? msg::kOriginalId : msg::kSeparateId).get(language);
+        reply(viewer, msg::kAvatarShown, appearance->persona ? "Persona" : "Bedrock", detail, skin_id,
+              kAvatarLifetime.count());
     }
 
     void requestBedrock(endstone::Player &player, const std::string &name)
     {
         if (!offline_bedrock_) {
-            player.sendErrorMessage("找不到该在线玩家，服务器尚未开启离线 Bedrock 查询。");
+            replyError(player, msg::kOfflineDisabled);
             return;
         }
         auto key = bedrockGamertag(name);
         if (!key) {
-            player.sendErrorMessage("{}", bedrockErrorText(BedrockError::InvalidGamertag));
+            replyError(player, msg::kInvalidGamertag);
             return;
         }
         const auto it = viewers_.find(player.getUniqueId());
         if (it == viewers_.end()) {
-            player.sendErrorMessage("客户端尚未就绪，请稍后重试。");
+            replyError(player, msg::kClientNotReady);
             return;
         }
         if (it->second.bedrock_request) {
-            player.sendMessage("已有 Bedrock 头颅请求正在处理。");
+            reply(player, msg::kBedrockPending);
             return;
         }
         if (!bedrock_) {
             bedrock_.emplace();
         }
         if (!bedrock_->submit(*key)) {
-            player.sendErrorMessage("Bedrock 查询队列已满，请稍后重试。");
+            replyError(player, msg::kBedrockBusy);
             return;
         }
         it->second.bedrock_request = BedrockRequest{std::move(*key), name};
-        player.sendMessage("正在查询离线 Bedrock 外观…");
+        reply(player, msg::kBedrockSearching);
     }
 
     void deliverBedrock()
@@ -864,14 +877,14 @@ class EnderSkullPlugin : public endstone::Plugin {
             try {
                 if (const auto *model = std::get_if<HeadModel>(&result->result)) {
                     if (const auto id = store_->saveModel(*model)) {
-                        giveHeadItem(*player, *id, name + " 的头颅");
+                        giveHeadItem(*player, *id, msg::kPlayerHead.get(serverLanguage(getServer()), name));
                     }
                     else {
-                        player->sendErrorMessage("Bedrock 模型无法保存，没有发放物品。");
+                        replyError(*player, msg::kModelSaveFailed);
                     }
                 }
                 else {
-                    player->sendErrorMessage("{}", bedrockErrorText(std::get<BedrockError>(result->result)));
+                    replyError(*player, bedrockErrorText(std::get<BedrockError>(result->result)));
                 }
             }
             catch (const std::exception &error) {
@@ -884,29 +897,27 @@ class EnderSkullPlugin : public endstone::Plugin {
     {
         auto key = makeJavaKey(source, value);
         if (!key) {
-            player.sendErrorMessage(source == JavaSource::Player
-                                        ? "Java 用户名只接受 1–16 位英文字母、数字或下划线。"
-                                        : "请输入 Mojang 材质哈希或 textures.minecraft.net 的材质 URL。");
+            replyError(player, source == JavaSource::Player ? msg::kBadJavaName : msg::kBadTextureInput);
             return;
         }
         const auto it = viewers_.find(player.getUniqueId());
         if (it == viewers_.end()) {
-            player.sendErrorMessage("客户端尚未就绪，请稍后重试。");
+            replyError(player, msg::kClientNotReady);
             return;
         }
         if (it->second.java_request) {
-            player.sendMessage("已有 Java 头颅请求正在处理。");
+            reply(player, msg::kJavaPending);
             return;
         }
         if (!java_) {
             java_.emplace();
         }
         if (!java_->submit(*key)) {
-            player.sendErrorMessage("Java 查询队列已满，请稍后重试。");
+            replyError(player, msg::kJavaBusy);
             return;
         }
         it->second.java_request = std::move(*key);
-        player.sendMessage("正在查询 Java 皮肤…");
+        reply(player, msg::kJavaSearching);
     }
 
     void deliverJava()
@@ -930,11 +941,14 @@ class EnderSkullPlugin : public endstone::Plugin {
             it->second.java_request.reset();
             try {
                 if (const auto *skin = std::get_if<JavaSkin>(&result->result)) {
-                    giveHead(*player, skin->texture,
-                             skin->player_name.empty() ? "Java 材质头颅" : skin->player_name + " 的头颅");
+                    const auto language = serverLanguage(getServer());
+                    const auto title = skin->player_name.empty()
+                                           ? std::string(msg::kJavaTextureHead.get(language))
+                                           : msg::kPlayerHead.get(language, skin->player_name);
+                    giveHead(*player, skin->texture, title);
                 }
                 else {
-                    player->sendErrorMessage("{}", javaErrorText(std::get<JavaError>(result->result)));
+                    replyError(*player, javaErrorText(std::get<JavaError>(result->result)));
                 }
             }
             catch (const std::exception &error) {
@@ -950,14 +964,14 @@ class EnderSkullPlugin : public endstone::Plugin {
         const auto texture =
             captureTexture(image.getData(), image.getWidth(), image.getHeight(), image.getDepth());
         if (texture) {
-            giveHead(player, *texture, source.getName() + " 的头颅");
+            giveHead(player, *texture, msg::kPlayerHead.get(serverLanguage(getServer()), source.getName()));
         }
         else {
-            player.sendErrorMessage("仅支持使用标准 UV 的 64×32、64×64、128×128 皮肤。");
+            replyError(player, msg::kUnsupportedBedrockSkin);
         }
     }
 
-    void giveHead(endstone::Player &player, const Texture &texture, const std::string &title)
+    void giveHead(endstone::Player &player, const Texture &texture, std::string_view title)
     {
         store_->saveSkin(texture);
         giveHeadItem(player, texture.key, title);
@@ -966,32 +980,32 @@ class EnderSkullPlugin : public endstone::Plugin {
     void givePersonaHead(endstone::Player &player, const AvatarAppearance &appearance)
     {
         if (!appearance.persona) {
-            player.sendErrorMessage("这不是 Persona 外观。普通皮肤请用 /ensk bedrock。");
+            replyError(player, msg::kNotPersona);
             return;
         }
         const auto key = store_->savePersona(appearance);
         if (!key) {
-            player.sendErrorMessage("这份 Persona 外观无法保存，没有发放物品。");
+            replyError(player, msg::kPersonaSaveFailed);
             return;
         }
-        giveHeadItem(player, *key, "Persona 头颅");
+        giveHeadItem(player, *key, msg::kPersonaHead.get(serverLanguage(getServer())));
     }
 
-    static void giveHeadItem(endstone::Player &player, const std::string &key, const std::string &title)
+    static void giveHeadItem(endstone::Player &player, const std::string &key, std::string_view title)
     {
         endstone::ItemStack item(kHeadItem);
         if (auto meta = item.getItemMeta()) {
-            meta->setDisplayName(title);
+            meta->setDisplayName(std::string(title));
             item.setItemMeta(meta.get());
         }
         auto tag = item.getNbt();
         tag.insert_or_assign(kSkinTag, endstone::StringTag(key));
         item.setNbt(tag);
         if (player.getInventory().addItem(std::move(item)).empty()) {
-            player.sendMessage("已发放：{}", title);
+            reply(player, msg::kIssued, title);
         }
         else {
-            player.sendErrorMessage("背包已满。");
+            replyError(player, msg::kInventoryFull);
         }
     }
 
@@ -1156,7 +1170,7 @@ class EnderSkullPlugin : public endstone::Plugin {
             }
         }
         catch (const std::exception &error) {
-            getLogger().error("Could not refresh EnderSkull: {}", error.what());
+            getLogger().error(msg::kRefreshFailed.get(serverLanguage(getServer()), error.what()));
         }
     }
 
@@ -1272,17 +1286,16 @@ class EnderSkullPlugin : public endstone::Plugin {
 
 ENDSTONE_PLUGIN("enderskull", "0.8.0-equip.1", enderskull::EnderSkullPlugin)
 {
-    description = "Custom Bedrock and Java player heads";
+    description = "EnderSkull: Bedrock / Java / Persona";
     command("enderskull")
-        .description("生成 Bedrock 或 Java 自定义头颅")
+        // Endstone registers this static metadata before onEnable; localized usage is /ensk help.
+        .description("EnderSkull: Bedrock / Java / Persona")
         // Bedrock 2225 resolves overlapping optional overloads too early. Dispatch a single grammar here.
         .usages("/enderskull [mode_or_player: str] [value: str] [player: str]")
         .aliases("ensk")
         .permissions("enderskull.use");
-    permission("enderskull.use")
-        .description("生成自定义玩家头颅")
-        .default_(endstone::PermissionDefault::Operator);
+    permission("enderskull.use").description("EnderSkull").default_(endstone::PermissionDefault::Operator);
     permission("enderskull.avatar")
-        .description("捕获、预览 Bedrock 外观并发放 Persona 头颅")
+        .description("EnderSkull Persona")
         .default_(endstone::PermissionDefault::Operator);
 }

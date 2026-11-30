@@ -3,6 +3,7 @@
 #include "chunk_cache.h"
 #include "head_mask_config.h"
 #include "java_worker.h"
+#include "messages.h"
 #include "packets.h"
 #include "wear.h"
 
@@ -35,6 +36,38 @@ void require(bool condition, std::string_view message)
     if (!condition) {
         throw std::runtime_error(std::string(message));
     }
+}
+
+void testMessages()
+{
+    namespace msg = enderskull::messages;
+    using msg::Language;
+
+    for (const auto locale : {"zh", "zh_CN", "zh_TW", "zh-Hans-CN", "ZH_hant"}) {
+        require(msg::fromLocale(locale) == Language::Chinese, "Chinese server locale");
+    }
+    for (const auto locale : {"en", "en_US", "en-GB", "ja_JP", "", "zhx_CN", "x_zh"}) {
+        require(msg::fromLocale(locale) == Language::English, "English fallback for other server locales");
+    }
+
+    const auto en = msg::fromLocale("en_US"), zh = msg::fromLocale("zh_CN");
+    require(msg::kHelp[1].get(en).starts_with("/ensk bedrock [Xbox gamertag]") &&
+                msg::kHelp[1].get(zh).starts_with("/ensk bedrock [Xbox 昵称]"),
+            "localized help preserves the command");
+    require(msg::kNoModel.get(en) != msg::kNoModel.get(zh) &&
+                msg::kAvatarPermission.get(en) != msg::kAvatarPermission.get(zh),
+            "lookup and permission errors have both languages");
+
+    constexpr std::string_view name = "Player {#42}";
+    require(msg::kIssued.get(en, msg::kPlayerHead.get(en, name)) == "Received: Player {#42}'s Head" &&
+                msg::kIssued.get(zh, msg::kPlayerHead.get(zh, name)) == "已发放：Player {#42} 的头颅",
+            "localize item titles and confirmations without treating names as format strings");
+    require(msg::kAvatarShown.get(en, "Persona", msg::kHeadOnly.get(en), msg::kOriginalId.get(en), 60) ==
+                    "Persona head-only preview (original ID; 60 seconds). Only you can see it, and nothing "
+                    "is saved." &&
+                msg::kAvatarShown.get(zh, "Persona", msg::kHeadOnly.get(zh), msg::kOriginalId.get(zh), 60) ==
+                    "已发送 Persona 头部预览（原 ID，60 秒）。仅你可见，不写入存档。",
+            "localize formatted preview text and its fragments");
 }
 
 void testOrientation()
@@ -1170,6 +1203,7 @@ void testView()
 int main(int argc, char **argv)
 {
     const std::pair<std::string_view, void (*)()> tests[]{
+        {"messages", testMessages},
         {"orientation", testOrientation},
         {"texture", testTexture},
         {"packets", testPackets},

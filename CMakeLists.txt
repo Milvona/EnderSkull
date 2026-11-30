@@ -83,7 +83,7 @@ if(BUILD_TESTING)
     target_compile_definitions(enderskull_tests PRIVATE
         _ITERATOR_DEBUG_LEVEL=0 ENDERSKULL_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
     )
-    foreach(case orientation texture packets store view chunks java java_queue bedrock_lookup bedrock_model avatar_wire avatar_capture head_mask placed_persona wear equipment)
+    foreach(case messages orientation texture packets store view chunks java java_queue bedrock_lookup bedrock_model avatar_wire avatar_capture head_mask placed_persona wear equipment)
         add_test(NAME enderskull.${case} COMMAND enderskull_tests ${case})
     endforeach()
 endif()

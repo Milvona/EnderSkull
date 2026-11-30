@@ -2,6 +2,12 @@
 
 原生 C++20 插件，产物为 Windows x64 的 `endstone_enderskull.dll`。目标为 **Endstone 0.11.15 / Bedrock 1.26.60.6（协议 2225）**。SQLite 静态链接，不需要 Python 插件或独立的 SQLite DLL。普通头颅和全身预览不需要资源包；旧遮罩包仍可用于 Persona 头部预览和放置；未加载包的 26.60 客户端也能用原版动画显示已放置的 Persona。
 
+## 语言 / Language
+
+跟随 Endstone 报告的**服务端语言**：`zh`、`zh_CN`、`zh_TW` 等中文 locale 使用简体中文，英语和其他 locale 使用英语。不读取客户端语言，也不需要插件语言配置。`/ensk help`、反馈和插件日志随服务端语言显示。头颅名称在发放时写入物品；不会重命名已发出的物品。
+
+EnderSkull uses the **server locale** reported by Endstone, not the player's client language. Chinese locales use Simplified Chinese; all other locales use English. This applies to `/ensk help`, feedback, plugin logs, and newly issued item names. There is no language setting in EnderSkull.
+
 ## 指令
 
 `/enderskull` 和 `/ensk` 等价。默认仅 OP 可用（`enderskull.use`）。
