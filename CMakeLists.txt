@@ -53,10 +53,12 @@ configure_file(pack/head_mask_config.h.in generated/head_mask_config.h @ONLY)
 
 add_library(enderskull_core STATIC
     src/appearance.cpp
+    src/bedrock_lookup.cpp
+    src/bedrock_model.cpp
     src/head.cpp
     src/java_skin.cpp
-    src/java_worker.cpp
     src/packets.cpp
+    src/remote_io.cpp
     src/store.cpp
 )
 target_include_directories(enderskull_core PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -76,12 +78,12 @@ endforeach()
 include(CTest)
 if(BUILD_TESTING)
     add_executable(enderskull_tests tests/main.cpp)
-    target_link_libraries(enderskull_tests PRIVATE enderskull_core enderskull_sqlite)
+    target_link_libraries(enderskull_tests PRIVATE enderskull_core enderskull_sqlite nlohmann_json::nlohmann_json)
     target_compile_options(enderskull_tests PRIVATE /W4 /utf-8)
     target_compile_definitions(enderskull_tests PRIVATE
         _ITERATOR_DEBUG_LEVEL=0 ENDERSKULL_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
     )
-    foreach(case orientation texture packets store view chunks java java_queue avatar_wire avatar_capture head_mask placed_persona wear equipment)
+    foreach(case orientation texture packets store view chunks java java_queue bedrock_lookup bedrock_model avatar_wire avatar_capture head_mask placed_persona wear equipment)
         add_test(NAME enderskull.${case} COMMAND enderskull_tests ${case})
     endforeach()
 endif()

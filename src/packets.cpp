@@ -1,12 +1,13 @@
 #include "packets.h"
 
 #include "appearance.h"
+#include "bedrock_model.h"
 #include "head_mask_config.h"
 #include "wear.h"
 
 #include <bit>
-#include <concepts>
 #include <cmath>
+#include <concepts>
 #include <stdexcept>
 #include <utility>
 
@@ -153,7 +154,8 @@ void writeMetadata(Writer &out, bool spawning, float scale = kPlacedHeadScale, s
     }
 }
 
-void writeSkin(Writer &out, std::string_view skin_id, std::string_view rgba, std::string_view version)
+void writeSkin(Writer &out, std::string_view skin_id, std::string_view rgba, std::string_view version,
+               std::string_view geometry = kGeometry)
 {
     const int width = textureWidth(rgba.size());
     if (width == 0) {
@@ -167,7 +169,7 @@ void writeSkin(Writer &out, std::string_view skin_id, std::string_view rgba, std
     out.varUInt(0);  // Animations
     out.zeros(8);    // No cape image dimensions
     out.blob({});
-    out.blob(kGeometry);
+    out.blob(geometry);
     out.blob(version);
     out.blob({});  // Animation data
     out.blob({});  // Cape ID
@@ -284,6 +286,17 @@ std::array<Packet, 3> spawn(const ActorUuid &uuid, ActorId actor, Point position
                 uuid, actor, {},
                 [&](Writer &out) { writeSkin(out, "enderskull:" + std::string(skin_key), rgba, version); }),
             unlistPlayer(uuid)};
+}
+
+std::array<Packet, 2> spawnModel(const ActorUuid &uuid, ActorId actor, Point position, float yaw,
+                                 std::string_view skin_key, const HeadModel &model, std::string_view version)
+{
+    return {listPlayer(uuid, actor, {},
+                       [&](Writer &out) {
+                           writeSkin(out, "enderskull:" + std::string(skin_key), model.rgba, version,
+                                     model.geometry);
+                       }),
+            addPlayer(uuid, actor, position, yaw, kPlacedHeadScale)};
 }
 
 std::array<Packet, 2> spawnAvatar(const ActorUuid &uuid, ActorId actor, Point position, float yaw,

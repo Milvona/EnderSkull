@@ -131,9 +131,11 @@ void bindPosition(const Statement &stmt, std::string_view dimension, BlockPos po
     stmt.bind(4, pos.z);
 }
 
-bool hasPersonaColumn(sqlite3 *db)
+bool hasSkinColumn(sqlite3 *db, std::string_view name)
 {
-    return Statement(db, "SELECT 1 FROM pragma_table_info('skins') WHERE name='persona_v1'").next();
+    const Statement stmt(db, "SELECT 1 FROM pragma_table_info('skins') WHERE name=?1");
+    stmt.bind(1, name);
+    return stmt.next();
 }
 
 }  // namespace
@@ -153,9 +155,13 @@ Store::Store(const std::filesystem::path &path)
     check(db, result, "open");
     check(db, sqlite3_busy_timeout(db, 100), "set busy timeout");
     check(db, sqlite3_exec(db, kSchema, nullptr, nullptr, nullptr), "initialize schema");
-    if (!hasPersonaColumn(db)) {
+    if (!hasSkinColumn(db, "persona_v1")) {
         check(db, sqlite3_exec(db, "ALTER TABLE skins ADD COLUMN persona_v1 BLOB", nullptr, nullptr, nullptr),
               "add Persona snapshot column");
+    }
+    if (!hasSkinColumn(db, "model_v1")) {
+        check(db, sqlite3_exec(db, "ALTER TABLE skins ADD COLUMN model_v1 BLOB", nullptr, nullptr, nullptr),
+              "add offline Bedrock model column");
     }
 }
 
@@ -182,6 +188,22 @@ std::optional<std::string> Store::savePersona(const AvatarAppearance &appearance
                          "INSERT OR IGNORE INTO skins (id, rgba, persona_v1) VALUES (?1, X'', ?2)");
     stmt.bind(1, key);
     stmt.bindBlob(2, wire);
+    stmt.execute();
+    return key;
+}
+
+std::optional<std::string> Store::saveModel(const HeadModel &model)
+{
+    if (model.rgba.size() != kModelRgbaSize || model.geometry.empty() ||
+        model.geometry.size() > kMaxModelGeometry) {
+        return std::nullopt;
+    }
+    // A fixed-size atlas followed by geometry. Old DLLs skip the empty classic RGBA column.
+    const auto data = model.rgba + model.geometry;
+    auto key = "model-" + sha256(data);
+    const Statement stmt(db_.get(), "INSERT OR IGNORE INTO skins (id, rgba, model_v1) VALUES (?1, X'', ?2)");
+    stmt.bind(1, key);
+    stmt.bindBlob(2, data);
     stmt.execute();
     return key;
 }
@@ -217,6 +239,28 @@ std::optional<std::string> Store::loadPersona(std::string_view key) const
         return std::nullopt;
     }
     return wire;
+}
+
+std::optional<HeadModel> Store::loadModel(std::string_view key) const
+{
+    if (!isModelKey(key)) {
+        return std::nullopt;
+    }
+    const Statement stmt(db_.get(),
+                         "SELECT model_v1 FROM skins WHERE id=?1 AND length(model_v1) BETWEEN ?2 AND ?3");
+    stmt.bind(1, key);
+    stmt.bind(2, static_cast<int>(kModelRgbaSize + 1));
+    stmt.bind(3, static_cast<int>(kModelRgbaSize + kMaxModelGeometry));
+    if (!stmt.next()) {
+        return std::nullopt;
+    }
+    auto data = stmt.blob(0);
+    if (key.substr(6) != sha256(data)) {
+        return std::nullopt;
+    }
+    auto geometry = data.substr(kModelRgbaSize);
+    data.resize(kModelRgbaSize);
+    return HeadModel{std::move(geometry), std::move(data)};
 }
 
 void Store::setHead(std::string_view dimension, BlockPos pos, const Head &head)

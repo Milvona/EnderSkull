@@ -1,4 +1,5 @@
 #include "appearance.h"
+#include "bedrock_lookup.h"
 #include "chunk_cache.h"
 #include "java_worker.h"
 #include "packets.h"
@@ -45,6 +46,7 @@ using PlacementKey = std::pair<std::string, BlockPos>;
 struct FrameSkin {
     std::optional<std::string> stored;
     std::optional<std::string> animated;
+    std::optional<HeadModel> model;
     bool prepared = false;
 };
 
@@ -185,6 +187,11 @@ class WearAudience {
     std::unordered_map<endstone::SocketAddress, std::unordered_set<std::uint64_t>> viewers_;
 };
 
+struct BedrockRequest {
+    std::string key;
+    std::string display_name;
+};
+
 struct Viewer {
     WearView wear;
     HelmetWear helmet;
@@ -192,6 +199,7 @@ struct Viewer {
     std::string dimension;
     std::uint64_t ready_frame = 0;
     std::optional<JavaKey> java_request;
+    std::optional<BedrockRequest> bedrock_request;
     std::optional<AvatarRequest> avatar_request;
     std::optional<AvatarActor> avatar;
     bool head_mask = false;
@@ -275,7 +283,7 @@ AvatarAnchor previewAnchor(const endstone::Player &viewer)
 void sendUsage(endstone::CommandSender &sender)
 {
     sender.sendMessage("/ensk — 自己的 Bedrock 头颅");
-    sender.sendMessage("/ensk bedrock [在线玩家名] — Bedrock 玩家头颅");
+    sender.sendMessage("/ensk bedrock [Xbox 昵称] — 在线直接获取；离线需服主开启查询");
     sender.sendMessage("/ensk java <用户名> — Java 玩家头颅，无需在线");
     sender.sendMessage("/ensk texture <哈希或 Mojang URL> — Java 材质头颅");
     sender.sendMessage("/ensk avatar [在线玩家名] — 试验性全身外观预览");
@@ -303,6 +311,25 @@ std::string_view javaErrorText(JavaError error)
     return "查询 Java 皮肤失败。";
 }
 
+std::string_view bedrockErrorText(BedrockError error)
+{
+    switch (error) {
+    case BedrockError::InvalidGamertag:
+        return "请输入完整的 Xbox 昵称；有空格时加双引号，有 #编号时一并输入。";
+    case BedrockError::UnknownGamertag:
+        return "没有查到该 Xbox 昵称，请核对拼写和 #编号。";
+    case BedrockError::NoModel:
+        return "已找到 Xbox 账号，但没有可用的公开 Bedrock 模型。";
+    case BedrockError::UnsupportedModel:
+        return "此公开模型的头部格式暂不支持，未用平面头像替代。";
+    case BedrockError::ResolverUnavailable:
+        return "Xbox 昵称查询暂不可用，请稍后重试。";
+    case BedrockError::ModelUnavailable:
+        return "公开 Bedrock 模型查询暂不可用或已超时，请稍后重试。";
+    }
+    return "查询 Bedrock 头颅失败。";
+}
+
 }  // namespace
 
 class EnderSkullPlugin : public endstone::Plugin {
@@ -319,6 +346,11 @@ class EnderSkullPlugin : public endstone::Plugin {
 
         std::filesystem::create_directories(getDataFolder());
         store_.emplace(getDataFolder() / "skulls.sqlite3");
+        std::error_code ec;
+        offline_bedrock_ = std::filesystem::is_regular_file(getDataFolder() / "bedrock-offline.enabled", ec);
+        if (offline_bedrock_) {
+            getLogger().info("Offline Bedrock lookup enabled (Geyser XUID resolution, Minecraft model).");
+        }
         for (auto *dimension : level->getDimensions()) {
             const auto id = dimensionKey(*dimension);
             for (const auto &chunk : dimension->getLoadedChunks()) {
@@ -354,6 +386,7 @@ class EnderSkullPlugin : public endstone::Plugin {
             wear_task_->cancel();
             wear_task_.reset();
         }
+        bedrock_.reset();
         java_.reset();
         if (!store_) {
             return;
@@ -427,6 +460,9 @@ class EnderSkullPlugin : public endstone::Plugin {
             const auto *source = args.size() == index ? player : getServer().getPlayer(args[index]);
             if (source) {
                 giveBedrockHead(*player, *source);
+            }
+            else if (mode == "bedrock") {
+                requestBedrock(*player, args[index]);
             }
             else {
                 sender.sendErrorMessage("找不到该在线 Bedrock 玩家。");
@@ -773,6 +809,77 @@ class EnderSkullPlugin : public endstone::Plugin {
                            ids == AvatarSkinIds::Original ? "原 ID" : "独立 ID");
     }
 
+    void requestBedrock(endstone::Player &player, const std::string &name)
+    {
+        if (!offline_bedrock_) {
+            player.sendErrorMessage("找不到该在线玩家，服务器尚未开启离线 Bedrock 查询。");
+            return;
+        }
+        auto key = bedrockGamertag(name);
+        if (!key) {
+            player.sendErrorMessage("{}", bedrockErrorText(BedrockError::InvalidGamertag));
+            return;
+        }
+        const auto it = viewers_.find(player.getUniqueId());
+        if (it == viewers_.end()) {
+            player.sendErrorMessage("客户端尚未就绪，请稍后重试。");
+            return;
+        }
+        if (it->second.bedrock_request) {
+            player.sendMessage("已有 Bedrock 头颅请求正在处理。");
+            return;
+        }
+        if (!bedrock_) {
+            bedrock_.emplace();
+        }
+        if (!bedrock_->submit(*key)) {
+            player.sendErrorMessage("Bedrock 查询队列已满，请稍后重试。");
+            return;
+        }
+        it->second.bedrock_request = BedrockRequest{std::move(*key), name};
+        player.sendMessage("正在查询离线 Bedrock 外观…");
+    }
+
+    void deliverBedrock()
+    {
+        if (!bedrock_) {
+            return;
+        }
+        const auto completed = bedrock_->takeCompleted();
+        if (completed.empty()) {
+            return;
+        }
+        for (auto *player : getServer().getOnlinePlayers()) {
+            const auto viewer = viewers_.find(player->getUniqueId());
+            if (viewer == viewers_.end() || !viewer->second.bedrock_request) {
+                continue;
+            }
+            auto &request = viewer->second.bedrock_request;
+            const auto result = std::ranges::find(completed, request->key, &BedrockWorker::Completion::key);
+            if (result == completed.end()) {
+                continue;
+            }
+            auto name = std::move(request->display_name);
+            request.reset();
+            try {
+                if (const auto *model = std::get_if<HeadModel>(&result->result)) {
+                    if (const auto id = store_->saveModel(*model)) {
+                        giveHeadItem(*player, *id, name + " 的头颅");
+                    }
+                    else {
+                        player->sendErrorMessage("Bedrock 模型无法保存，没有发放物品。");
+                    }
+                }
+                else {
+                    player->sendErrorMessage("{}", bedrockErrorText(std::get<BedrockError>(result->result)));
+                }
+            }
+            catch (const std::exception &error) {
+                reportCreateError(*player, error);
+            }
+        }
+    }
+
     void requestJava(endstone::Player &player, JavaSource source, std::string_view value)
     {
         auto key = makeJavaKey(source, value);
@@ -963,6 +1070,7 @@ class EnderSkullPlugin : public endstone::Plugin {
         auto &viewer = viewers_[player.getUniqueId()];
         viewer.ready_frame = frame_ + 1;
         viewer.java_request.reset();
+        viewer.bedrock_request.reset();
         viewer.head_mask = takeHeadMask(player);
         wear_audience_.addPlayer(player);
         if (!avatar_rejoins_.empty()) {
@@ -1032,6 +1140,7 @@ class EnderSkullPlugin : public endstone::Plugin {
                 });
             }
             deliverJava();
+            deliverBedrock();
             commitPending();
             FrameSkins skins;
             for (auto *player : getServer().getOnlinePlayers()) {
@@ -1067,18 +1176,38 @@ class EnderSkullPlugin : public endstone::Plugin {
             [&](ChunkPos chunk) { return store_->loadChunk(state.dimension, chunk); },
             [&](BlockPos pos, const Head &) { return hasHead(dimension, pos); });
 
-        bool persona_spawned = false;  // Stagger large Persona snapshots when a viewer enters range.
+        bool large_spawned = false;  // Stagger large model snapshots when a viewer enters range.
         state.view.refresh(
             nearby, next_actor_, frame_,
             [&](ActorId actor, BlockPos pos, const Head &head) -> std::optional<HeadActor> {
                 const bool persona = isPersonaKey(head.skin_key);
-                if (persona && persona_spawned) {
+                const bool model = isModelKey(head.skin_key);
+                if ((persona || model) && large_spawned) {
                     return std::nullopt;
                 }
                 const auto [it, inserted] = skins.try_emplace(head.skin_key);
                 auto &skin = it->second;
                 if (inserted) {
-                    skin.stored = persona ? store_->loadPersona(head.skin_key) : store_->loadSkin(head.skin_key);
+                    if (model) {
+                        skin.model = store_->loadModel(head.skin_key);
+                    }
+                    else {
+                        skin.stored =
+                            persona ? store_->loadPersona(head.skin_key) : store_->loadSkin(head.skin_key);
+                    }
+                }
+                if (model) {
+                    if (!skin.model) {
+                        return std::nullopt;
+                    }
+                    const auto uuid = randomActorUuid();
+                    for (const auto &packet :
+                         protocol::spawnModel(uuid, actor, modelPosition(pos, head.facing), head.facing.yaw,
+                                              head.skin_key, *skin.model, version)) {
+                        send(player, packet);
+                    }
+                    large_spawned = true;
+                    return HeadActor{actor, frame_ + 2, uuid};
                 }
                 if (!skin.stored || (!persona && textureWidth(skin.stored->size()) == 0)) {
                     return std::nullopt;
@@ -1100,7 +1229,7 @@ class EnderSkullPlugin : public endstone::Plugin {
                                                                           mode)) {
                         send(player, packet);
                     }
-                    persona_spawned = true;
+                    large_spawned = true;
                     const auto reveal = frame_ + kPersonaHeadRevealFrames;
                     return HeadActor{actor, reveal, uuid, animated ? reveal + 2 : 0};
                 }
@@ -1121,6 +1250,8 @@ class EnderSkullPlugin : public endstone::Plugin {
 
     std::optional<Store> store_;
     std::optional<JavaWorker> java_;
+    std::optional<BedrockWorker> bedrock_;
+    bool offline_bedrock_ = false;
     std::shared_ptr<endstone::Task> refresh_task_, wear_task_;
     WearAudience wear_audience_;
     std::uint64_t wear_tick_ = 0, wear_revision_ = 0;

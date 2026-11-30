@@ -1,47 +1,28 @@
 #pragma once
 
 #include "java_skin.h"
-
-#include <chrono>
-#include <condition_variable>
-#include <deque>
-#include <functional>
-#include <mutex>
-#include <set>
-#include <thread>
-#include <vector>
+#include "lookup_worker.h"
 
 namespace enderskull {
 
-struct JavaCompletion {
-    JavaKey key;
-    JavaResult result;
+struct JavaLookup {
+    using Key = JavaKey;
+    using Result = JavaResult;
+    static constexpr auto load = loadJavaSkin;
+    static constexpr auto unavailable = JavaError::Unavailable;
+    static constexpr auto queue_age = std::chrono::seconds(10);
+
+    static std::chrono::seconds lifetime(const Key &key, const Result &result)
+    {
+        using namespace std::chrono_literals;
+        if (const auto *error = std::get_if<JavaError>(&result)) {
+            return *error == unavailable ? 5s : 30s;
+        }
+        return key.source == JavaSource::Player ? 600s : 3600s;
+    }
 };
 
-class JavaWorker {
-  public:
-    using Load = std::function<JavaResult(const JavaKey &, std::stop_token)>;
-    explicit JavaWorker(Load load = loadJavaSkin);
-
-    // A key already queued or completed (but not yet collected) shares the same result.
-    [[nodiscard]] bool submit(const JavaKey &key);
-    [[nodiscard]] std::vector<JavaCompletion> takeCompleted();
-
-  private:
-    using Clock = std::chrono::steady_clock;
-    struct Job {
-        JavaKey key;
-        Clock::time_point queued_at;
-    };
-
-    void run(std::stop_token stop, const Load &load);
-
-    std::mutex mutex_;
-    std::condition_variable_any wake_;
-    std::deque<Job> queue_;
-    std::set<JavaKey> pending_;
-    std::vector<JavaCompletion> completed_;
-    std::jthread thread_;  // Stops and joins before the other members are destroyed.
-};
+using JavaWorker = LookupWorker<JavaLookup>;
+using JavaCompletion = JavaWorker::Completion;
 
 }  // namespace enderskull

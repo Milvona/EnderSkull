@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bedrock_model.h"
 #include "head.h"
 
 #include <filesystem>
@@ -21,9 +22,11 @@ class Store {
 
     void saveSkin(const Texture &texture);
     [[nodiscard]] std::optional<std::string> savePersona(const AvatarAppearance &appearance);
+    [[nodiscard]] std::optional<std::string> saveModel(const HeadModel &model);
     [[nodiscard]] bool hasSkin(std::string_view key) const;
     [[nodiscard]] std::optional<std::string> loadSkin(std::string_view key) const;
     [[nodiscard]] std::optional<std::string> loadPersona(std::string_view key) const;
+    [[nodiscard]] std::optional<HeadModel> loadModel(std::string_view key) const;
     void setHead(std::string_view dimension, BlockPos pos, const Head &head);
     void eraseHead(std::string_view dimension, BlockPos pos);
 

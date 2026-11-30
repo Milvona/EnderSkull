@@ -1,4 +1,5 @@
 #include "appearance.h"
+#include "bedrock_lookup.h"
 #include "chunk_cache.h"
 #include "head_mask_config.h"
 #include "java_worker.h"
@@ -7,14 +8,15 @@
 
 #include <algorithm>
 #include <array>
-#include <limits>
-#include <bit>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
+#include <nlohmann/json.hpp>
 #include <sqlite3.h>
 #include <stdexcept>
 #include <thread>
@@ -265,6 +267,162 @@ void testJava()
         }
         legacy = skin;
     }
+}
+
+void testBedrockLookup()
+{
+    using namespace enderskull;
+    const auto key = bedrockGamertag("玩家 Name#42");
+    require(key == "玩家 name#42" && encodeGamertag(*key) == "%E7%8E%A9%E5%AE%B6%20name%2342",
+            "keep the complete tag and escape UTF-8 as one URL segment");
+    for (auto invalid : {"", " ", " Xbox", "Xbox ", "/path", "x%20y", "a\nb", "x#", "#42", "abc#wrong",
+                         "a#42#1", "x\xC0\xAF", "§4red"}) {
+        require(!bedrockGamertag(invalid), "reject invalid gamertag");
+    }
+    constexpr std::string_view exact = "9007199254740993";
+    require(std::get<std::string>(readXuid(200, R"({"xuid":9007199254740993})")) == exact,
+            "do not round XUIDs through floating point");
+    require(std::get<std::string>(readXuid(200, R"({"xuid":"18446744073709551615"})")) ==
+                "18446744073709551615",
+            "accept a decimal string without overflowing");
+    require(std::get<BedrockError>(readXuid(200, "{}")) == BedrockError::UnknownGamertag &&
+                std::get<BedrockError>(readXuid(404, "")) == BedrockError::UnknownGamertag &&
+                std::get<BedrockError>(readXuid(400, "")) == BedrockError::InvalidGamertag &&
+                std::get<BedrockError>(readXuid(503, "")) == BedrockError::ResolverUnavailable,
+            "distinguish unknown tags, invalid tags and transient errors");
+    for (const auto invalid : {R"({"xuid":0})", R"({"xuid":-1})", R"({"xuid":1.2})",
+                               R"({"xuid":"1/ModelBinary"})", R"({"xuid":"18446744073709551616"})", "[]"}) {
+        require(std::get<BedrockError>(readXuid(200, invalid)) == BedrockError::ResolverUnavailable,
+                "invalid IDs do not become model requests");
+    }
+}
+
+using Json = nlohmann::json;
+
+std::string fixtureGlb(const std::function<void(Json &)> &change = {})
+{
+    // Generated 2x2 RGBA PNG: red, green, blue, transparent yellow.
+    constexpr std::string_view png("\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52"
+                                   "\x00\x00\x00\x02\x00\x00\x00\x02\x08\x06\x00\x00\x00\x72\xb6\x0d"
+                                   "\x24\x00\x00\x00\x17\x49\x44\x41\x54\x78\x9c\x63\xf8\xcf\xc0\xf0"
+                                   "\x1f\x0c\x19\x18\xfe\xff\xff\xff\x9f\x81\x01\x00\x46\xcb\x07\xf9"
+                                   "\x01\x7a\xa8\xf9\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82",
+                                   80);
+    const auto put32 = [](std::string &s, std::uint32_t value) {
+        for (unsigned shift = 0; shift < 32; shift += 8) {
+            s.push_back(std::bit_cast<char>(static_cast<std::uint8_t>(value >> shift)));
+        }
+    };
+    std::string bin;
+    for (float v : {-4.F, 0.F, 4.F, 4.F, 0.F, 4.F, 4.F, 8.F, 4.F, -4.F,
+                    8.F,  4.F, 0.F, 1.F, 1.F, 1.F, 1.F, 0.F, 0.F, 0.F}) {
+        put32(bin, std::bit_cast<std::uint32_t>(v));
+    }
+    bin.append("\0\x01\x02\0\x02\x03\0\0", 8);  // u8 indices, padded to the next bufferView.
+    bin.append(png);
+
+    auto doc = Json::parse(R"({
+        "asset":{"version":"2.0"},
+        "scene":0,
+        "scenes":[{"nodes":[0]}],
+        "nodes":[
+            {"name":"body","translation":[0,24,0],"mesh":404,"children":[1,3]},
+            {"name":"head","mesh":0,"children":[2]},
+            {"name":"cape","mesh":404},
+            {"name":"hat","translation":[1,1,0.75],"mesh":1}
+        ],
+        "meshes":[
+            {"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2,"material":0}]},
+            {"primitives":[{"attributes":{"POSITION":0,"TEXCOORD_0":1},"indices":2,"material":1}]}
+        ],
+        "accessors":[
+            {"bufferView":0,"componentType":5126,"type":"VEC3","count":4},
+            {"bufferView":1,"componentType":5126,"type":"VEC2","count":4},
+            {"bufferView":2,"componentType":5121,"type":"SCALAR","count":6}
+        ],
+        "buffers":[{"byteLength":168}],
+        "bufferViews":[
+            {"buffer":0,"byteOffset":0,"byteLength":48},
+            {"buffer":0,"byteOffset":48,"byteLength":32},
+            {"buffer":0,"byteOffset":80,"byteLength":6},
+            {"buffer":0,"byteOffset":88,"byteLength":80}
+        ],
+        "images":[{"bufferView":3,"mimeType":"image/png"}],
+        "textures":[{"source":0}],
+        "materials":[
+            {"alphaMode":"MASK","doubleSided":true,"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}},
+            {"alphaMode":"MASK","pbrMetallicRoughness":{"baseColorTexture":{"index":0},"baseColorFactor":[0.25,1,1,1]}}
+        ]
+    })");
+    if (change) {
+        change(doc);
+    }
+    auto json = doc.dump();
+    json.append((4 - json.size() % 4) % 4, ' ');
+    std::string glb("glTF");
+    put32(glb, 2);
+    put32(glb, static_cast<std::uint32_t>(28 + json.size() + bin.size()));
+    put32(glb, static_cast<std::uint32_t>(json.size()));
+    glb.append("JSON").append(json);
+    put32(glb, static_cast<std::uint32_t>(bin.size()));
+    glb.append("BIN\0", 4).append(bin);
+    return glb;
+}
+
+const Json &placedCubes(const Json &geometry)
+{
+    return geometry.at("minecraft:geometry").at(0).at("bones").at(0).at("cubes");
+}
+
+void testBedrockModel()
+{
+    using namespace enderskull;
+    auto glb = fixtureGlb();
+    const auto model = decodeBedrockGlb(glb);
+    require(model && model->rgba.size() == kModelRgbaSize, "convert embedded PNG and indexed quads");
+    const auto geometry = Json::parse(model->geometry);
+    const auto &cubes = placedCubes(geometry);
+    require(cubes.size() == 2 && cubes[0]["origin"] == Json::array({-4, 0, -4}) &&
+                cubes[1]["origin"] == Json::array({-3, 1, -4.75}),
+            "head and displaced accessory stay 3D; body and cape are excluded");
+    require(cubes[0]["uv"]["north"]["uv"] == Json::array({1, 1}) &&
+                cubes[0]["uv"]["north"]["uv_size"] == Json::array({2, 2}) &&
+                cubes[0]["uv"]["south"]["uv_size"] == Json::array({-2, 2}) &&
+                cubes[1]["uv"]["north"]["uv"] == Json::array({5, 1}) && !cubes[1]["uv"].contains("south"),
+            "keep front orientation, double sidedness, and independent material UVs");
+    const auto pixel = [&](int x, int y) {
+        return std::string_view(model->rgba)
+            .substr(static_cast<std::size_t>(4 * (y * kModelAtlasSize + x)), 4);
+    };
+    require(pixel(1, 1) == std::string_view("\xff\0\0\xff", 4) &&
+                pixel(2, 1) == std::string_view("\0\xff\0\xff", 4) &&
+                pixel(1, 2) == std::string_view("\0\0\xff\xff", 4) &&
+                pixel(2, 2) == std::string_view("\xff\xff\0\0", 4) &&
+                pixel(5, 1) == std::string_view("\x89\0\0\xff", 4),
+            "bake original texels, transparent mask, and linear material tint");
+    require(!decodeBedrockGlb(std::string_view(glb).substr(0, glb.size() - 1)), "reject truncated GLB");
+    glb[glb.size() - 88] = '\x7f';
+    require(!decodeBedrockGlb(glb), "reject out-of-range index");
+    require(
+        !decodeBedrockGlb(fixtureGlb([](Json &j) { j["images"][0]["uri"] = "https://example.invalid/"; })) &&
+            !decodeBedrockGlb(fixtureGlb([](Json &j) { j["accessors"][0]["count"] = 1000; })) &&
+            !decodeBedrockGlb(fixtureGlb([](Json &j) { j["nodes"][1]["children"] = Json::array({0}); })) &&
+            !decodeBedrockGlb(
+                fixtureGlb([](Json &j) { j["nodes"][3]["rotation"] = Json::array({0.5, 0.5, 0.5, 0.5}); })),
+        "reject external images, oversized accessors, cyclic nodes and unsupported rotations");
+}
+
+void testBedrockGlbFile(const char *path)
+{
+    std::ifstream file(path, std::ios::binary);
+    require(file.good(), "open local GLB sample");
+    std::string glb(enderskull::kMaxBedrockGlb + 1, '\0');
+    file.read(glb.data(), static_cast<std::streamsize>(glb.size()));
+    glb.resize(static_cast<std::size_t>(file.gcount()));
+    const auto model = enderskull::decodeBedrockGlb(glb);
+    require(model.has_value(), "GLB sample not supported");
+    std::cout << "GLB head: " << placedCubes(Json::parse(model->geometry)).size()
+              << " surfaces, 128x128 RGBA atlas\n";
 }
 
 using namespace std::chrono_literals;
@@ -627,6 +785,10 @@ void testPlacedPersona()
     constexpr Facing floor_facing{22.5F, 0, 0};
     constexpr Facing wall_facing{270.0F, 1, 0};
     const std::string dim = "lab:Overworld";
+    constexpr BlockPos model_pos{4, 65, 3};
+    const auto model = decodeBedrockGlb(fixtureGlb());
+    require(model.has_value(), "generate Bedrock store fixture");
+    std::string model_key;
     std::string key;
     {
         Store store(file.path);
@@ -640,14 +802,39 @@ void testPlacedPersona()
         require(!store.savePersona(snapshot), "do not save a classic skin as Persona");
         store.setHead(dim, floor, Head{key, floor_facing});
         store.setHead(dim, wall, Head{key, wall_facing});
+        const auto saved_model = store.saveModel(*model);
+        require(saved_model && isModelKey(*saved_model) && store.hasSkin(*saved_model) &&
+                    store.saveModel(*model) == saved_model && !store.saveModel({"{}", "not an atlas"}),
+                "save and deduplicate model snapshot in the existing skins table");
+        model_key = *saved_model;
+        store.setHead(dim, model_pos, Head{model_key, wall_facing});
     }
     {
         Store store(file.path);  // Simulate restart and repeat schema initialization.
+        const auto recovered = store.loadModel(model_key);
+        require(recovered && recovered->geometry == model->geometry && recovered->rgba == model->rgba &&
+                    store.loadSkin(model_key) == "" && !store.loadPersona(model_key) && !store.loadModel(key),
+                "reload geometry and atlas without treating either source as the other");
+        const auto placements = store.loadChunk(dim, chunkPosition(model_pos));
+        require(std::ranges::find(placements, std::pair{model_pos, Head{model_key, wall_facing}}) !=
+                    placements.end(),
+                "restore a wall-mounted offline model placement");
+        const auto model_packets = wire::spawnModel(uuid, 612, modelPosition(model_pos, wall_facing),
+                                                    wall_facing.yaw, model_key, *recovered, "26.60");
+        const auto views = readAppearances(model_packets[0].id, model_packets[0].payload);
+        require(model_packets[0].id == wire::PacketId::PlayerList && views && views->size() == 1 &&
+                    views->front().source == uuid && views->front().skin_id == "enderskull:" + model_key &&
+                    views->front().skin_id == views->front().full_id && !views->front().persona &&
+                    views->front().before_full_id.find(recovered->geometry) != std::string_view::npos &&
+                    views->front().before_full_id.find(recovered->rgba) != std::string_view::npos &&
+                    model_packets[1].id == wire::PacketId::AddPlayer &&
+                    wire::addedPlayerRuntimeId(model_packets[1].payload) == 612,
+                "preload the geometry and atlas without presenting the source player's identity");
         const auto classic = store.loadSkin("legacy");
         require(classic && textureWidth(classic->size()) == 64 && !store.loadPersona("legacy"),
                 "migration must preserve legacy RGBA");
         const auto entries = store.loadChunk(dim, {0, 0});
-        require(entries.size() == 3 &&
+        require(entries.size() == 4 &&
                     std::ranges::find(entries, std::pair{floor, Head{key, floor_facing}}) != entries.end() &&
                     std::ranges::find(entries, std::pair{wall, Head{key, wall_facing}}) != entries.end(),
                 "floor and wall positions, directions and asset keys survive reopening");
@@ -740,7 +927,7 @@ void testPlacedPersona()
     {
         Store store(file.path);
         const auto entries = store.loadChunk(dim, {0, 0});
-        require(entries.size() == 2 && store.loadPersona(key) &&
+        require(entries.size() == 3 && store.loadPersona(key) &&
                     std::ranges::find(entries, std::pair{wall, Head{key, wall_facing}}) != entries.end() &&
                     std::ranges::find(entries, floor, &ChunkHeads::value_type::first) == entries.end(),
                 "breaking a head persists without deleting a shared appearance");
@@ -992,6 +1179,8 @@ int main(int argc, char **argv)
         {"equipment", testEquipment},
         {"chunks", testChunks},
         {"java", testJava},
+        {"bedrock_lookup", testBedrockLookup},
+        {"bedrock_model", testBedrockModel},
         {"java_queue", testJavaQueue},
         {"avatar_wire", testAvatarWire},
         {"avatar_capture", testAvatarCapture},
@@ -1002,6 +1191,10 @@ int main(int argc, char **argv)
     try {
         if (argc == 4 && std::string_view(argv[1]) == "avatar_golden") {
             testAvatarGolden(static_cast<wire::PacketId>(std::stoi(argv[2])), argv[3]);
+            return 0;
+        }
+        if (argc == 3 && std::string_view(argv[1]) == "bedrock_glb") {
+            testBedrockGlbFile(argv[2]);
             return 0;
         }
         for (const auto &[name, test] : tests) {

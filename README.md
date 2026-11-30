@@ -9,7 +9,7 @@
 | 指令 | 结果 |
 | --- | --- |
 | `/ensk` | 生成自己的 Bedrock 头颅 |
-| `/ensk bedrock [在线玩家名]` | 生成指定在线玩家的 Bedrock 头颅；省略名字时为自己 |
+| `/ensk bedrock [Xbox 昵称]` | 在线直接取服内皮肤；启用离线查询后也可查公开外观；省略时为自己 |
 | `/ensk java <用户名>` | 生成 Java 玩家头颅；该 Java 玩家无需在线 |
 | `/ensk texture <哈希或 Mojang URL>` | 从官方 CDN 的材质生成头颅；例如 `/ensk texture 292009a4925b58f02c77dadc3ecef07ea4c7472f64e0fdc32ce5522489362680` |
 | `/ensk avatar [在线玩家名]` | 实验：仅向发令者预览该玩家的完整外观；缺省为自己 |
@@ -25,11 +25,21 @@
 
 普通 Bedrock、Java 和 Persona 头颅共用 `EnderSkull` 物品 NBT 键及同一套 SQLite 放置记录。已有 `plugins/enderskull/skulls.sqlite3` 可直接保留。Java 支持 64×32、64×64 PNG；Bedrock 另支持标准 UV 的 128×128 皮肤。只保留头部和帽层。
 
+## 离线 Bedrock 头颅
+
+默认只查本服在线玩家。要启用同一指令的离线查询，先让插件创建数据目录，再在服务端根目录执行：
+
+    New-Item -ItemType File -Path .\plugins\enderskull\bedrock-offline.enabled -Force
+
+重启后使用 `/ensk bedrock "Xbox Name"`。用完整 Xbox 昵称；有 `#编号` 时不要省略。在线同名玩家仍优先使用服内皮肤；只有离线查询才会将昵称发给 [Geyser 的 XUID 查询接口](https://geysermc.org/wiki/api/api.geysermc.org/global-api-web-api-xbox-controller-get-xuid-v-2/)，再用 XUID 从微软 Minecraft Persona 服务取 GLB。无需登录 Xbox、填写 PlayFab ID 或使用新命令。删除启用文件并重启即可停用外部查询；已经保存的头颅不受影响。
+
+对支持的公开模型，只用头部和配件的几何、贴图及染色，剔除身体和披风；可放地面或墙面。使用同一套放置记录和独立的 `model_v1` 外观快照，重启不重新联网，存档不写 XUID 或 GLB。该渲染路径不要求额外资源包，不接入原有 Persona 穿戴。微软发布的外观快照可能不同于玩家当前装备，也不保证包括本机导入的皮肤。遇到没有公开模型、GLB 不兼容（如非矩形网格、旋转节点或半透明混合材质）时会明确报错，不退回平面头像或默认头颅。
+
 ## Persona：预览与放置
 
 需要 `enderskull.avatar`（默认仅 OP）。用已选好的 Persona 进服，站在空地，面向约 3 格无遮挡的位置，执行 `/ensk avatar head`。已有快照会直接切换；首次使用时在 60 秒内退出并重连，不用换肤或另开客户端。用 `/ensk avatar full` 和 `/ensk avatar head` 在原来的位置对照，用 `/ensk avatar clear` 清除。预览持续 60 秒，仅发令者可见，本身不写入存档。预览期间执行 `/ensk avatar give` 可把同一外观发成物品；直接执行 `give` 没有快照时会提示重连，指定其他在线玩家时要等待该玩家的有效外观广播。
 
-拿到物品后像原版头颅一样放在地上或墙面。头颅的维度、位置、朝向和快照键仍写入 `heads`；`skins` 只新增一个 `persona_v1` 字段，按外观内容去重，不重写已有 Bedrock/Java 贴图。区块重载、观察者重新进服和服务端重启均使用存档快照重建，不要求来源玩家在线或重新发令。
+拿到物品后像原版头颅一样放在地上或墙面。头颅的维度、位置、朝向和快照键仍写入 `heads`；`skins` 用 `persona_v1` 保存 Persona 快照，按外观内容去重，不重写已有 Bedrock/Java 贴图。区块重载、观察者重新进服和服务端重启均使用存档快照重建，不要求来源玩家在线或重新发令。
 
 客户端按假玩家独有的 `MarkVariant` 使用 [Mojang 渲染控制器的 `part_visibility`](https://learn.microsoft.com/en-us/minecraft/creator/reference/content/visualreference/render_controller.v1.8.0?view=minecraft-bedrock-stable) 隐藏非头部骨骼，同时在披风动画中将该假玩家的披风缩为零。没有缩放整个躯干：基岩版玩家模型的头是躯干的子骨骼。地面和墙面头颅继续使用同一遮罩；另给放置实体一个标记，由[客户端骨骼动画](https://learn.microsoft.com/en-us/minecraft/creator/reference/content/visualreference/actor_animation.v1.8.0?view=minecraft-bedrock-stable)对齐实际方块，不把实体原点埋进地面，保持正常光照。头、帽和常见头部配件沿用原版可见性与动画；没有替换几何、剪裁贴图或重写 Persona 部件/染色。用非标准骨骼名的其他 4D 皮肤尚未覆盖，不保证其所有头饰可见。
 

@@ -4,6 +4,7 @@
 
 namespace enderskull {
 struct AvatarAppearance;
+struct HeadModel;
 struct WearPose;
 enum class AvatarSkinIds {
     Preview,
@@ -48,6 +49,9 @@ struct Packet {
 [[nodiscard]] std::array<Packet, 3> spawn(const ActorUuid &uuid, ActorId actor, Point position, float yaw,
                                           std::string_view skin_key, std::string_view rgba,
                                           std::string_view version);
+[[nodiscard]] std::array<Packet, 2> spawnModel(const ActorUuid &uuid, ActorId actor, Point position,
+                                               float yaw, std::string_view skin_key, const HeadModel &model,
+                                               std::string_view version);
 [[nodiscard]] std::array<Packet, 2> spawnAvatar(const ActorUuid &uuid, ActorId actor, Point position,
                                                 float yaw, const AvatarAppearance &appearance,
                                                 AvatarSkinIds ids = AvatarSkinIds::Preview,
