@@ -109,3 +109,7 @@ ctest --preset windows-release
 ## Persona：转头实验
 
 本人视角的转头仍是[独立的 C++ 实验](docs/persona-look-lab.md)，默认不构建、不接入正式装备槽。实验复用原版 `Passenger` 做位置跟随，并使用只旋转头骨的原版犰狳动画；不为假头发送移动包。
+
+## 盔甲架校准
+
+[盔甲架协议诊断与 Persona 预览](docs/armor-stand-lab.md)使用独立测试插件，默认不构建，不改变原版装备或正式穿戴逻辑。

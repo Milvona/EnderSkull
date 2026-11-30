@@ -18,6 +18,7 @@ constexpr std::uint64_t kInvisible = 1U << 5;
 constexpr std::uint32_t kUnknownPlatform = 0xffffffffU;
 constexpr std::uint32_t kPlayerListColor = 0xffc0c0c0U;
 constexpr float kHitbox = 0.001F;
+constexpr float kPlayerMoveHeight = 1.62F;  // Player movement uses the unscaled eye position; AddPlayer uses the origin.
 
 enum class Metadata : std::uint8_t {
     Flags = 0,
@@ -337,17 +338,46 @@ std::array<Packet, 2> spawnWornPersona(const ActorUuid &uuid, ActorId actor, con
 
 Packet moveWornPersona(ActorId actor, const WearPose &pose)
 {
-    constexpr float wire_height = 1.62F;  // MovePlayer uses the unscaled eye height; AddPlayer uses the origin.
     Writer out;
     out.varUInt(static_cast<std::uint64_t>(actor));
     out.real(pose.origin.x);
-    out.real(pose.origin.y + wire_height);
+    out.real(pose.origin.y + kPlayerMoveHeight);
     out.real(pose.origin.z);
     out.real(pose.pitch);
     out.real(pose.yaw);
     out.real(pose.yaw);  // The small avatar's body and head turn together.
     out.zeros(5);  // Normal, not grounded, no link, no teleport payload, no predicted input tick.
     return std::move(out).finish(PacketId::MovePlayer);
+}
+
+Packet moveActorPreview(ActorId actor, const WearPose &pose, ActorMotion motion)
+{
+    Writer out;
+    out.varUInt(static_cast<std::uint64_t>(actor));
+    if (!motion.delta) {
+        out.byte(static_cast<std::uint8_t>((motion.on_ground ? 1 : 0) | (motion.teleport ? 2 : 0) |
+                                          (motion.force_move ? 4 : 0) | (motion.force_completion ? 8 : 0)));
+    }
+    for (const float component : {pose.origin.x, pose.origin.y + kPlayerMoveHeight, pose.origin.z}) {
+        if (motion.delta) {
+            out.byte(1);  // Present absolute target component.
+        }
+        out.real(component);
+    }
+    for (const float angle : {pose.pitch, pose.yaw, pose.yaw}) {
+        if (motion.delta) {
+            out.byte(1);
+        }
+        out.byte(static_cast<std::uint8_t>(std::lround(std::remainder(angle, 360.0F) * (256.0F / 360.0F))));
+    }
+    if (motion.delta) {
+        out.byte(motion.on_ground);
+        out.byte(motion.force_move);
+        out.byte(0);  // Never apply a local-owner move.
+        out.byte(motion.force_completion);
+        out.varUInt(motion.interpolation_ticks);
+    }
+    return std::move(out).finish(motion.delta ? PacketId::MoveActorDelta : PacketId::MoveActorAbsolute);
 }
 
 namespace {
@@ -401,24 +431,27 @@ std::optional<ActorId> removedActorId(std::string_view payload)
     return std::bit_cast<ActorId>((*bits >> 1U) ^ (0U - (*bits & 1U)));
 }
 
+Packet playAnimation(ActorId actor, std::string_view animation, std::string_view controller,
+                     std::string_view stop_expression)
+{
+    Writer out;
+    out.blob(animation);
+    out.blob("default");
+    out.blob(stop_expression);
+    out.littleEndian(std::uint32_t{13});  // Molang version, protocol 2225
+    out.blob(controller);
+    out.real(0.0F);
+    out.varUInt(1);
+    out.varUInt(static_cast<std::uint64_t>(actor));
+    return std::move(out).finish(PacketId::AnimateEntity);
+}
+
 std::array<Packet, 3> animatePersonaHead(ActorId actor)
 {
-    const auto clip = [actor](std::string_view animation, std::string_view controller) {
-        Writer out;
-        out.blob(animation);
-        out.blob("default");
-        out.blob("0");
-        out.littleEndian(std::uint32_t{13});  // Molang version, protocol 2225
-        out.blob(controller);
-        out.real(0.0F);
-        out.varUInt(1);
-        out.varUInt(static_cast<std::uint64_t>(actor));
-        return std::move(out).finish(PacketId::AnimateEntity);
-    };
     // The old horse clip offsets the tiny model scale; two independent v2 tracks add a cover margin.
     constexpr std::string_view widen = "animation.horse.v2.baby_transform";
-    return {clip("animation.horse.baby_transform", "__runtime_controller"),
-            clip(widen, "esk_fit_a"), clip(widen, "esk_fit_b")};
+    return {playAnimation(actor, "animation.horse.baby_transform", "__runtime_controller"),
+            playAnimation(actor, widen, "esk_fit_a"), playAnimation(actor, widen, "esk_fit_b")};
 }
 
 std::array<Packet, 2> despawnAvatar(const ActorUuid &uuid, ActorId actor)

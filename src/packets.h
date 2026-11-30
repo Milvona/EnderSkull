@@ -25,12 +25,14 @@ enum class PacketId : int {
     ResourcePackStack = 7,
     AddPlayer = 12,
     RemoveActor = 14,
+    MoveActorAbsolute = 18,
     MovePlayer = 19,
     MobArmorEquipment = 32,
     SetActorData = 39,
     ChangeDimension = 61,
     PlayerList = 63,
     PlayerSkin = 93,
+    MoveActorDelta = 111,
     AnimateEntity = 158,
 };
 
@@ -42,6 +44,15 @@ enum class PersonaPlacement {
 struct Packet {
     PacketId id;
     std::string payload;
+};
+
+struct ActorMotion {
+    bool delta = true;
+    bool on_ground = false;
+    bool teleport = false;
+    bool force_move = false;
+    bool force_completion = false;
+    std::uint64_t interpolation_ticks = 0;
 };
 
 [[nodiscard]] bool supports(std::string_view version) noexcept;
@@ -63,9 +74,12 @@ struct Packet {
 [[nodiscard]] std::array<Packet, 2> spawnWornPersona(const ActorUuid &uuid, ActorId actor,
                                                     const WearPose &pose, std::string_view serialized_skin);
 [[nodiscard]] Packet moveWornPersona(ActorId actor, const WearPose &pose);
+[[nodiscard]] Packet moveActorPreview(ActorId actor, const WearPose &pose, ActorMotion motion);
 [[nodiscard]] std::optional<std::uint64_t> addedPlayerRuntimeId(std::string_view payload);
 [[nodiscard]] std::optional<std::uint64_t> armorOwnerRuntimeId(std::string_view payload);
 [[nodiscard]] std::optional<ActorId> removedActorId(std::string_view payload);
+[[nodiscard]] Packet playAnimation(ActorId actor, std::string_view animation, std::string_view controller,
+                                   std::string_view stop_expression = "0");
 [[nodiscard]] std::array<Packet, 3> animatePersonaHead(ActorId actor);
 [[nodiscard]] std::array<Packet, 2> despawnAvatar(const ActorUuid &uuid, ActorId actor);
 [[nodiscard]] Packet reveal(ActorId actor);
