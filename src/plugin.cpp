@@ -4,6 +4,7 @@
 #include "java_worker.h"
 #include "messages.h"
 #include "packets.h"
+#include "stand_display.h"
 #include "wear.h"
 
 #include <algorithm>
@@ -374,6 +375,7 @@ class EnderSkullPlugin : public endstone::Plugin {
         for (const auto *player : server.getOnlinePlayers()) {
             viewers_[player->getUniqueId()].ready_frame = frame_ + 1;
             wear_audience_.addPlayer(*player);
+            stand_display_.join(*player);
         }
 
         registerEvent(&EnderSkullPlugin::onPlace, *this, endstone::EventPriority::Monitor, true);
@@ -384,10 +386,22 @@ class EnderSkullPlugin : public endstone::Plugin {
         registerEvent(&EnderSkullPlugin::onQuit, *this);
         registerEvent(&EnderSkullPlugin::onDimension, *this);
         registerEvent(&EnderSkullPlugin::onRespawn, *this);
+        registerEvent(&EnderSkullPlugin::onStandPacket, *this, endstone::EventPriority::Highest, true);
         ensureAvatarListener();  // Observe committed equipment and visibility; never edit inventory packets.
         refresh_task_ =
             server.getScheduler().runTaskTimer(*this, [this] { refresh(); }, kRefreshTicks, kRefreshTicks);
-        wear_task_ = server.getScheduler().runTaskTimer(*this, [this] { refreshWear(); }, 1, 1);
+        wear_task_ = server.getScheduler().runTaskTimer(
+            *this,
+            [this] {
+                refreshWear();
+                try {
+                    stand_display_.refresh(getServer(), *store_, next_actor_);
+                }
+                catch (const std::exception &error) {
+                    getLogger().error(msg::kRefreshFailed.get(serverLanguage(getServer()), error.what()));
+                }
+            },
+            1, 1);
     }
 
     void onDisable() override
@@ -405,6 +419,7 @@ class EnderSkullPlugin : public endstone::Plugin {
         if (!store_) {
             return;
         }
+        stand_display_.clear(getServer());
         for (const auto *player : getServer().getOnlinePlayers()) {
             if (const auto it = viewers_.find(player->getUniqueId()); it != viewers_.end()) {
                 clearAvatar(*player, it->second);
@@ -693,6 +708,11 @@ class EnderSkullPlugin : public endstone::Plugin {
             registerEvent(&EnderSkullPlugin::onAvatarPacket, *this, endstone::EventPriority::Monitor, true);
             avatar_listener_ = true;
         }
+    }
+
+    void onStandPacket(endstone::PacketSendEvent &event)
+    {
+        stand_display_.observe(event);
     }
 
     void onAvatarPacket(endstone::PacketSendEvent &event)
@@ -1087,6 +1107,7 @@ class EnderSkullPlugin : public endstone::Plugin {
         viewer.bedrock_request.reset();
         viewer.head_mask = takeHeadMask(player);
         wear_audience_.addPlayer(player);
+        stand_display_.join(player);
         if (!avatar_rejoins_.empty()) {
             const auto id = avatarPlayerId(player);
             if (const auto it = avatar_rejoins_.find(id); it != avatar_rejoins_.end()) {
@@ -1099,6 +1120,7 @@ class EnderSkullPlugin : public endstone::Plugin {
     void onQuit(endstone::PlayerQuitEvent &event)
     {
         const auto &player = event.getPlayer();
+        stand_display_.forget(player);
         wear_audience_.forgetPlayer(player);
         if (const auto it = viewers_.find(player.getUniqueId()); it != viewers_.end()) {
             if (const auto &request = it->second.avatar_request) {
@@ -1268,6 +1290,7 @@ class EnderSkullPlugin : public endstone::Plugin {
     bool offline_bedrock_ = false;
     std::shared_ptr<endstone::Task> refresh_task_, wear_task_;
     WearAudience wear_audience_;
+    StandDisplay stand_display_;
     std::uint64_t wear_tick_ = 0, wear_revision_ = 0;
     bool had_worn_ = false;
     std::map<PlacementKey, PendingChange> pending_;
@@ -1284,7 +1307,7 @@ class EnderSkullPlugin : public endstone::Plugin {
 
 }  // namespace enderskull
 
-ENDSTONE_PLUGIN("enderskull", "0.8.0-equip.1", enderskull::EnderSkullPlugin)
+ENDSTONE_PLUGIN("enderskull", "0.9.0", enderskull::EnderSkullPlugin)
 {
     description = "EnderSkull: Bedrock / Java / Persona";
     command("enderskull")

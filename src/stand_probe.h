@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -24,6 +25,7 @@ enum Packet : int {
 };
 
 [[nodiscard]] bool observes(int packet) noexcept;
+[[nodiscard]] std::optional<std::uint64_t> runtimePrefix(std::string_view payload) noexcept;
 
 struct Root {
     std::array<float, 3> position;
@@ -91,6 +93,12 @@ struct HeadSlot {
     std::size_t tag_bytes = 0;  // Never retain the tag value.
 };
 
+struct EquipmentOverlay {
+    std::string key;
+    std::string original;
+    std::string hidden_head;
+};
+
 enum class EventKind {
     Spawn,
     Data,
@@ -118,6 +126,7 @@ struct Event {
     std::optional<HurtCue> cue{};
     std::optional<AnimationRequest> animation{};
     std::optional<std::array<float, 3>> hit_sound{};
+    std::optional<EquipmentOverlay> equipment{};  // Rendering only. Never logged.
 };
 
 struct Stats {
@@ -139,6 +148,10 @@ struct Stats {
 // One observer's outbound stream. A missing field is different from an explicit zero or an unreadable packet.
 class Trace {
   public:
+    Trace() = default;
+    explicit Trace(bool prepare_overlays) : prepare_overlays_(prepare_overlays)
+    {
+    }
     void feed(int packet, std::string_view payload);
     void nextTick();
     void resetView();
@@ -157,6 +170,7 @@ class Trace {
     std::vector<Event> early_, records_;
     Stats stats_;
     std::uint64_t tick_ = 0, sequence_ = 0;
+    bool prepare_overlays_ = false;
 };
 
 }  // namespace enderskull::standprobe

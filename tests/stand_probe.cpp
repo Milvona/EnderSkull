@@ -1,4 +1,5 @@
 #include "packets.h"
+#include "stand_animation.h"
 #include "stand_fit.h"
 
 #include <bit>
@@ -140,7 +141,8 @@ std::string update(std::uint64_t runtime, std::optional<int> pose)
     return w.bytes;
 }
 
-std::string armor(std::uint64_t runtime, SkinTag tag, bool air = false, bool duplicate = false)
+std::string armor(std::uint64_t runtime, SkinTag tag, bool air = false, bool duplicate = false,
+                  std::string_view visual = {}, std::int16_t item = 410)
 {
     Wire w, extra;
     w.uvar(runtime);
@@ -159,7 +161,7 @@ std::string armor(std::uint64_t runtime, SkinTag tag, bool air = false, bool dup
             if (tag == SkinTag::String) {
                 extra.byte(8);
                 extra.text16("EnderSkull");
-                extra.text16(std::string(64, 'a'));
+                extra.text16(visual.empty() ? std::string(64, 'a') : std::string(visual));
             }
             else if (tag == SkinTag::WrongType) {
                 extra.byte(3);
@@ -172,7 +174,7 @@ std::string armor(std::uint64_t runtime, SkinTag tag, bool air = false, bool dup
         extra.text16("minecraft:stone");
         extra.little(0, 4);
     }
-    w.little(air ? 0 : 410, 2);
+    w.little(air ? 0 : static_cast<std::uint16_t>(item), 2);
     w.little(air ? 0 : 1, 2);
     w.uvar(0);
     w.byte(!air);
@@ -251,6 +253,54 @@ void testWire()
         events = trace.take();
         check(events.size() == 1 && !events[0].head, "truncated descriptor list is not a helmet update");
     }
+}
+
+void testOverlay()
+{
+    constexpr std::uint64_t runtime = 220;
+    const auto key = "persona-enderskull:avatar:" + std::string(64, 'a');
+    auto raw = armor(runtime, SkinTag::String, false, false, key, -967);
+    auto expected = armor(runtime, SkinTag::Absent, true);
+    Wire chest;
+    chest.little(311, 2);
+    chest.little(1, 2);
+    chest.bytes.append(4, '\0');
+    raw.replace(raw.size() - 32, 8, chest.bytes);
+    expected.replace(expected.size() - 32, 8, chest.bytes);
+
+    Trace plain;
+    plain.feed(AddActor, spawn(runtime, -231, 12));
+    plain.feed(MobArmorEquipment, raw);
+    const auto unaudited = plain.take();
+    check(unaudited.size() == 2 && unaudited[1].head && unaudited[1].head->tag_bytes == key.size() &&
+              !unaudited[1].equipment,
+          "diagnostics only retain tag type and length");
+
+    Trace renderer(true);
+    renderer.feed(MobArmorEquipment, raw);
+    check(renderer.take().empty(), "do not mask a packet until the target is confirmed as a stand");
+    renderer.feed(AddActor, spawn(runtime, -231, 12));
+    const auto equipped = renderer.take();
+    check(equipped.size() == 2 && equipped[1].before_spawn && equipped[1].equipment &&
+              equipped[1].equipment->key == key && equipped[1].equipment->original == raw &&
+              equipped[1].equipment->hidden_head == expected,
+          "replay early helmet data, masking only the first descriptor and preserving other armor");
+    for (const auto &invalid :
+         {armor(runtime, SkinTag::String, false, true, key, -967),
+          armor(runtime, SkinTag::String, false, false, key),
+          armor(runtime, SkinTag::String, false, false, {}, -967), raw.substr(0, raw.size() - 1), expected}) {
+        renderer.feed(MobArmorEquipment, invalid);
+        const auto events = renderer.take();
+        check(events.size() == 1 && !events[0].equipment,
+              "leave ordinary, empty, malformed or ambiguous equipment alone");
+    }
+
+    Wire removal;
+    removal.svar(-231);
+    renderer.feed(RemoveActor, removal.bytes);
+    const auto removed = renderer.take();
+    check(removed.size() == 1 && removed[0].kind == EventKind::Remove && !renderer.sample(runtime),
+          "the visible lifetime ends on the real stand's unique ID");
 }
 
 void testTrace()
@@ -441,6 +491,51 @@ void testCalibration()
     constexpr std::uint64_t runtime = 3;
     trace.feed(AddActor, spawn(runtime, 4, 0));
     check(trace.take().size() == 1, "consume the preview movement fixture baseline");
+
+    const auto linked = wire::previewLink(-44, runtime, true);
+    const auto unlinked = wire::previewLink(-44, runtime, false);
+    check(linked.id == wire::PacketId::SetActorLink &&
+              linked.payload == std::string_view{"\x57\x06\x02\0\0\0\0\0\0", 9} && unlinked.id == linked.id &&
+              unlinked.payload == std::string_view{"\x57\x06\0\0\0\0\0\0\0", 9},
+          "attach and detach use signed unique IDs and the preview rider only");
+
+    const auto seat = wire::previewPlayerSeat(runtime, {0, kStandSeatHeight + kNeutralFitLift, 0});
+    Wire expected_seat;
+    expected_seat.bytes = std::string{"\x03\x05\x38\x08\x08", 5};
+    expected_seat.real(0.0F);
+    expected_seat.real(3.15125F);
+    expected_seat.real(0.0F);
+    expected_seat.bytes.append("\x39\0\0\x01\x3a\x03\x03\0\0\0\0\x3b\0\0\0\x3c\x03\x03\0\0\0\0\0\0\0", 25);
+    check(seat.id == wire::PacketId::SetActorData && seat.payload == expected_seat.bytes,
+          "preview seat converts the player eye height and locks rotation without actor properties");
+
+    const auto mark = frameMark(12, 9, -15.0F);
+    check(mark == kFrameMark + (1650 * 512) + 157 && frameMark(0, 0, -180.0F) == kFrameMark + 1 &&
+              frameMark(12, 20, 180.0F) < (1 << 24),
+          "marker packs the pose, impact countdown, and heading without losing integer precision");
+    Wire expected_mark;
+    expected_mark.bytes = std::string{"\x03\x01\x2b\x02\x02", 5};
+    expected_mark.svar(mark);
+    expected_mark.bytes.append(3, '\0');
+    const auto signal = wire::previewMark(runtime, mark);
+    check(signal.id == wire::PacketId::SetActorData && signal.payload == expected_mark.bytes,
+          "only the preview rider receives an integer MarkVariant update");
+
+    const auto heading = wire::previewYaw(runtime, -90.0F);
+    check(heading.id == wire::PacketId::MoveActorDelta &&
+              heading.payload == std::string_view{"\x03\0\0\0\0\x01\xc0\x01\xc0\0\0\0\0\0", 14},
+          "linked turns carry yaw only and cannot move the visual anchor");
+
+    const auto animation = framePoseExpression();
+    const auto has = [](std::string_view expr, std::string_view fragment) {
+        return expr.find(fragment) != std::string_view::npos;
+    };
+    check(has(animation, "q.mark_variant-4194304") && has(animation, "q.delta_time*10") &&
+              has(animation, "t.pose==13?8.00000:") && has(animation, "t.pose==13?67.00000:") &&
+              has(animation, "math.lerprotate(v.esk_from3,v.esk_to3,v.esk_phase)") &&
+              has(animation, "math.max(t.hurt-q.frame_alpha,0)") && animation.ends_with("return 0;"),
+          "install one animation with native pose targets, frame blending, and optional impact");
+
     auto candidate = calibrated->actor;
     candidate.yaw = -90;
     for (const bool delta : {true, false}) {
@@ -536,6 +631,9 @@ int main(int argc, char **argv)
         else if (mode == "lifecycle") {
             testTrace();
         }
+        else if (mode == "overlay") {
+            testOverlay();
+        }
         else if (mode == "motion") {
             testMotionReference();
         }
@@ -544,7 +642,7 @@ int main(int argc, char **argv)
         }
         else {
             throw std::invalid_argument(
-                "Select wire, lifecycle, motion, fit, or golden <fixture directory>.");
+                "Select wire, lifecycle, overlay, motion, fit, or golden <fixture directory>.");
         }
         return 0;
     }

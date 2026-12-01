@@ -1,5 +1,6 @@
 #include "appearance.h"
 #include "messages.h"
+#include "stand_animation.h"
 #include "stand_fit.h"
 
 #include <algorithm>
@@ -20,6 +21,8 @@ namespace enderskull::standprobe {
 namespace {
 
 using Clock = std::chrono::steady_clock;
+constexpr std::string_view kHeadTrack = "animation.ender_dragon.neck_head_movement";
+constexpr std::string_view kHeadController = "esk_stand_axes";
 
 template <typename T> std::optional<T> number(std::string_view text)
 {
@@ -64,15 +67,28 @@ protocol::Packet turnHead(ActorId actor, const FitPose &pose, std::int32_t hurt_
                         hurt_ticks, m[0][0], m[2][0], m[2][1], m[0][1], m[2][2], m[0][2], m[1][0]);
     }
     expression += "v.head_position_x=0;v.head_position_y=0;v.head_position_z=0;return 0;";
-    return protocol::playAnimation(actor, "animation.ender_dragon.neck_head_movement", "esk_stand_axes",
-                                   expression);
+    return protocol::playAnimation(actor, kHeadTrack, kHeadController, expression);
 }
 
 enum class FitMode {
     Tick,
     Plain,
-    Native
+    Native,
+    Linked,
+    Frame
 };
+
+constexpr std::string_view kFitModes[]{"tick", "plain", "native", "linked", "frame"};
+
+std::string_view fitModeName(FitMode mode)
+{
+    return kFitModes[static_cast<std::size_t>(mode)];
+}
+
+bool linkedFit(FitMode mode) noexcept
+{
+    return mode == FitMode::Linked || mode == FitMode::Frame;
+}
 
 struct FitPreview {
     endstone::UUID viewer;
@@ -89,6 +105,13 @@ struct FitPreview {
     std::uint64_t hurt_sequence = 0, hurt_seen = 0;
     std::int32_t last_hurt = 0;
     motion::PoseBlend blend{};
+    std::optional<float> seat_y{};
+    std::uint64_t move_packets = 0;
+    std::uint64_t yaw_packets = 0;
+    std::uint64_t pose_packets = 0;
+    std::uint64_t pose_updates = 0;
+    std::uint64_t inline_updates = 0;
+    std::int32_t frame_marker = 0;
 };
 
 bool usable(const endstone::SocketAddress &address)
@@ -194,16 +217,17 @@ class StandLab : public endstone::Plugin {
         if (args.empty()) {
             return false;
         }
-        if (args[0] == "fit" &&
-            (args.size() == 2 || (args.size() == 3 && (args[2] == "plain" || args[2] == "native")))) {
+        if (args[0] == "fit" && args.size() >= 2) {
             const auto runtime = number<std::uint64_t>(args[1]);
             if (!runtime || !*runtime) {
                 return false;
             }
-            const auto mode = args.size() == 2     ? FitMode::Tick
-                              : args[2] == "plain" ? FitMode::Plain
-                                                   : FitMode::Native;
-            beginFit(sender, *runtime, mode);
+            const auto name = args.size() == 2 ? std::string_view{"tick"} : std::string_view{args[2]};
+            const auto mode = std::ranges::find(kFitModes, name);
+            if (mode == std::end(kFitModes)) {
+                return false;
+            }
+            beginFit(sender, *runtime, static_cast<FitMode>(mode - kFitModes));
         }
         else if (args[0] == "fit-offset" && args.size() == 3) {
             const auto lift = number<float>(args[1]), heading = number<float>(args[2]);
@@ -268,28 +292,45 @@ class StandLab : public endstone::Plugin {
             (!skin && !observes(event.getPacketId())) || !usable(event.getAddress())) {
             return;
         }
-        const std::scoped_lock lock(mutex_);
-        if (!active_.load(std::memory_order_relaxed) || (observer_ && *observer_ != event.getAddress())) {
-            return;
-        }
-        if (!observer_) {
-            observer_ = event.getAddress();
-        }
-        if (!skin) {
-            trace_.feed(event.getPacketId(), event.getPayload());
-        }
-        else if (const auto rows = readAppearances(kind, event.getPayload())) {
-            for (const auto &row : *rows) {
-                if (isPersonaKey(row.skin_id)) {
-                    continue;  // This lab and the main plugin can both emit synthetic avatars.
+        std::optional<StandSample> synced;
+        {
+            const std::scoped_lock lock(mutex_);
+            if (!active_.load(std::memory_order_relaxed) || (observer_ && *observer_ != event.getAddress())) {
+                return;
+            }
+            if (!observer_) {
+                observer_ = event.getAddress();
+            }
+            if (!skin) {
+                trace_.feed(event.getPacketId(), event.getPayload());
+                if (kind == protocol::PacketId::SetActorData && getServer().isPrimaryThread() && fit_ &&
+                    fit_->mode == FitMode::Frame && fit_->pose_packets && event.getPlayer() &&
+                    event.getPlayer()->getUniqueId() == fit_->viewer &&
+                    runtimePrefix(event.getPayload()) == fit_->runtime) {
+                    synced = trace_.sample(fit_->runtime);
                 }
-                if (row.persona && (appearances_.contains(row.source) || appearances_.size() < 4)) {
-                    appearances_.insert_or_assign(
-                        row.source, std::make_shared<const AvatarAppearance>(previewAppearance(row)));
+            }
+            else if (const auto rows = readAppearances(kind, event.getPayload())) {
+                for (const auto &row : *rows) {
+                    if (isPersonaKey(row.skin_id)) {
+                        continue;  // This lab and the main plugin can both emit synthetic avatars.
+                    }
+                    if (row.persona && (appearances_.contains(row.source) || appearances_.size() < 4)) {
+                        appearances_.insert_or_assign(
+                            row.source, std::make_shared<const AvatarAppearance>(previewAppearance(row)));
+                    }
+                    else if (!row.persona) {
+                        appearances_.erase(row.source);
+                    }
                 }
-                else if (!row.persona) {
-                    appearances_.erase(row.source);
-                }
+            }
+        }
+        if (synced && synced->unique == fit_->unique && synced->metadata.pose &&
+            motion::preset(*synced->metadata.pose)) {
+            // Endstone preserves the enclosing packet's buffer; both updates enter the same recipient batch.
+            const auto ticks = hurtTicks(*fit_, *synced);
+            if (sendFrameMark(*event.getPlayer(), *fit_, *synced->metadata.pose, ticks)) {
+                ++fit_->inline_updates;
             }
         }
     }
@@ -326,6 +367,13 @@ class StandLab : public endstone::Plugin {
             std::popcount(stats.pose_mask), motion::kPoseCount, stats.pose_mask, stats.absolute_moves,
             stats.delta_moves, stats.bad_moves, stats.hurt_cues, stats.animation_requests,
             stats.unknown_animations, stats.dropped);
+        if (fit_) {
+            sender.sendMessage(
+                "StandQA fit mode={} attached={} dummy_moves={} yaw_packets={} pose_packets={} "
+                "pose_updates={} inline_updates={}",
+                fitModeName(fit_->mode), fit_->seat_y.has_value(), fit_->move_packets, fit_->yaw_packets,
+                fit_->pose_packets, fit_->pose_updates, fit_->inline_updates);
+        }
     }
 
     void flush()
@@ -368,7 +416,7 @@ class StandLab : public endstone::Plugin {
         }
         const auto *preset =
             sample && sample->metadata.pose ? motion::preset(*sample->metadata.pose) : nullptr;
-        const auto pose = preset ? fitPose(*sample, preset->angles, offset_) : std::nullopt;
+        const auto pose = preset ? fitPose(*sample, preset->angles, offset_, linkedFit(mode)) : std::nullopt;
         if (!pose || !appearance) {
             sender.sendMessage("StandQA fit missing pose/scale/root or live Persona: runtime={} pose={} "
                                "scale={} root={} persona={}",
@@ -400,11 +448,7 @@ class StandLab : public endstone::Plugin {
             send(player, packet);
         }
         getLogger().info("StandQA fit start runtime={} pose={} mode={} actor={} scale={}", runtime,
-                         *sample->metadata.pose,
-                         mode == FitMode::Tick    ? "tick"
-                         : mode == FitMode::Plain ? "plain"
-                                                  : "native",
-                         fake.id, kAnimatedPersonaScale);
+                         *sample->metadata.pose, fitModeName(mode), fake.id, kAnimatedPersonaScale);
     }
 
     void stopFit()
@@ -413,6 +457,9 @@ class StandLab : public endstone::Plugin {
             return;
         }
         if (const auto *player = getServer().getPlayer(fit_->viewer)) {
+            if (fit_->seat_y) {
+                send(*player, protocol::previewLink(fit_->unique, fit_->fake.id, false));
+            }
             for (const auto &packet : protocol::despawnAvatar(fit_->fake.uuid, fit_->fake.id)) {
                 send(*player, packet);
             }
@@ -446,12 +493,13 @@ class StandLab : public endstone::Plugin {
             return;
         }
         const auto angles = fit.blend.sample(seconds);
-        const auto pose = angles ? fitPose(*sample, *angles, offset_) : std::nullopt;
+        const bool linked = linkedFit(fit.mode);
+        const auto pose = angles ? fitPose(*sample, *angles, offset_, linked) : std::nullopt;
         if (!pose) {
             stopFit();
             return;
         }
-        if (wearPoseChanged(fit.last_pose, pose->actor)) {
+        if (!linked && wearPoseChanged(fit.last_pose, pose->actor)) {
             if (fit.mode == FitMode::Native) {
                 protocol::ActorMotion flags;
                 if (sample->motion && sample->motion_sequence != fit.motion_sequence) {
@@ -465,12 +513,9 @@ class StandLab : public endstone::Plugin {
                 send(player, protocol::moveWornPersona(fit.fake.id, pose->actor));
             }
             fit.last_pose = pose->actor;
+            ++fit.move_packets;
         }
         fit.motion_sequence = sample->motion_sequence;
-        if (sample->hurt_sequence != fit.hurt_sequence) {
-            fit.hurt_seen = fit_tick_;
-            fit.hurt_sequence = sample->hurt_sequence;
-        }
         const auto age = fit_tick_ - fit.born;
         if (age == 20) {
             send(player, protocol::reveal(fit.fake.id));
@@ -480,16 +525,38 @@ class StandLab : public endstone::Plugin {
                 send(player, packet);
             }
         }
+        if (linked && age >= 31) {
+            const float seat = kStandSeatHeight + offset_.lift;
+            if (fit.seat_y != seat) {
+                send(player, protocol::previewPlayerSeat(fit.fake.id, {0, seat, 0}));
+                if (!fit.seat_y) {
+                    send(player, protocol::previewLink(fit.unique, fit.fake.id, true));
+                }
+                fit.seat_y = seat;
+            }
+            if (std::remainder(pose->actor.yaw - fit.last_pose.yaw, 360.0F) != 0.0F) {
+                send(player, protocol::previewYaw(fit.fake.id, pose->actor.yaw));
+                fit.last_pose.yaw = pose->actor.yaw;
+                ++fit.yaw_packets;
+            }
+        }
         if (age >= 34) {
-            const auto hurt =
-                fit.mode == FitMode::Native && fit.hurt_sequence && fit_tick_ - fit.hurt_seen <= 2
-                    ? sample->metadata.hurt.value_or(0)
-                    : 0;
-            const auto ticks = hurt > 0 && hurt <= 20 ? hurt : 0;
-            if (fit.mode != FitMode::Plain && (pose->channels != fit.last_angles || ticks != fit.last_hurt)) {
+            const auto ticks = hurtTicks(fit, *sample);
+            if (fit.mode == FitMode::Frame) {
+                sendFrameMark(player, fit, *sample->metadata.pose, ticks);
+                if (age == 34) {
+                    static const auto expression = framePoseExpression();
+                    send(player,
+                         protocol::playAnimation(fit.fake.id, kHeadTrack, kHeadController, expression));
+                    ++fit.pose_packets;
+                }
+            }
+            else if (fit.mode != FitMode::Plain &&
+                     (pose->channels != fit.last_angles || ticks != fit.last_hurt)) {
                 send(player, turnHead(fit.fake.id, *pose, ticks));
                 fit.last_angles = pose->channels;
                 fit.last_hurt = ticks;
+                ++fit.pose_packets;
             }
         }
         if (age == 34) {
@@ -499,6 +566,31 @@ class StandLab : public endstone::Plugin {
                              fit.runtime, p.x, p.y, p.z, pose->actor.yaw, pose->channels[0],
                              pose->channels[1], pose->channels[2]);
         }
+    }
+
+    std::int32_t hurtTicks(FitPreview &fit, const StandSample &sample) const noexcept
+    {
+        if (sample.hurt_sequence != fit.hurt_sequence) {
+            fit.hurt_seen = fit_tick_;
+            fit.hurt_sequence = sample.hurt_sequence;
+        }
+        const auto hurt = (fit.mode == FitMode::Native || fit.mode == FitMode::Frame) && fit.hurt_sequence &&
+                                  fit_tick_ - fit.hurt_seen <= 2
+                              ? sample.metadata.hurt.value_or(0)
+                              : 0;
+        return hurt > 0 && hurt <= 20 ? hurt : 0;
+    }
+
+    bool sendFrameMark(const endstone::Player &player, FitPreview &fit, int pose, int hurt)
+    {
+        const auto mark = frameMark(pose, hurt, offset_.heading);
+        if (fit.frame_marker == mark) {
+            return false;
+        }
+        fit.frame_marker = mark;
+        ++fit.pose_updates;
+        send(player, protocol::previewMark(fit.fake.id, mark));
+        return true;
     }
 
     void log(const Event &event)
@@ -598,7 +690,7 @@ class StandLab : public endstone::Plugin {
 
 }  // namespace enderskull::standprobe
 
-ENDSTONE_PLUGIN("enderskull_stand_lab", "0.3.2", enderskull::standprobe::StandLab)
+ENDSTONE_PLUGIN("enderskull_stand_lab", "0.5.0", enderskull::standprobe::StandLab)
 {
     description = "EnderSkull Stand QA";
     command("standqa")

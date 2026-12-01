@@ -26,13 +26,20 @@ enum class Metadata : std::uint8_t {
     MarkVariant = 43,
     Width = 53,
     Height = 54,
+    SeatPosition = 56,
+    SeatRotationLocked = 57,
+    SeatRotationLimit = 58,
+    SeatHasRotationOffset = 59,
+    SeatRotationOffset = 60,
     Flags2 = 91,
 };
 
 enum class MetadataType : std::uint8_t {
+    Byte = 0,
     Int = 2,
     Float = 3,
     Long = 7,
+    Vec3 = 8,
 };
 
 constexpr std::string_view kResourcePatch = R"({"geometry":{"default":"geometry.enderskull.head"}})";
@@ -350,6 +357,15 @@ Packet moveWornPersona(ActorId actor, const WearPose &pose)
     return std::move(out).finish(PacketId::MovePlayer);
 }
 
+namespace {
+
+std::uint8_t wireAngle(float degrees)
+{
+    return static_cast<std::uint8_t>(std::lround(std::remainder(degrees, 360.0F) * (256.0F / 360.0F)));
+}
+
+}  // namespace
+
 Packet moveActorPreview(ActorId actor, const WearPose &pose, ActorMotion motion)
 {
     Writer out;
@@ -368,7 +384,7 @@ Packet moveActorPreview(ActorId actor, const WearPose &pose, ActorMotion motion)
         if (motion.delta) {
             out.byte(1);
         }
-        out.byte(static_cast<std::uint8_t>(std::lround(std::remainder(angle, 360.0F) * (256.0F / 360.0F))));
+        out.byte(wireAngle(angle));
     }
     if (motion.delta) {
         out.byte(motion.on_ground);
@@ -378,6 +394,63 @@ Packet moveActorPreview(ActorId actor, const WearPose &pose, ActorMotion motion)
         out.varUInt(motion.interpolation_ticks);
     }
     return std::move(out).finish(motion.delta ? PacketId::MoveActorDelta : PacketId::MoveActorAbsolute);
+}
+
+Packet previewPlayerSeat(ActorId rider, Point seat)
+{
+    Writer out;
+    out.varUInt(static_cast<std::uint64_t>(rider));
+    out.varUInt(5);
+    writeMetadataHeader(out, Metadata::SeatPosition, MetadataType::Vec3);
+    out.real(seat.x);
+    // Remote players derive their model origin from the unscaled eye coordinate, even when riding.
+    out.real(seat.y + kPlayerMoveHeight);
+    out.real(seat.z);
+    writeMetadataHeader(out, Metadata::SeatRotationLocked, MetadataType::Byte);
+    out.byte(1);
+    writeMetadataHeader(out, Metadata::SeatRotationLimit, MetadataType::Float);
+    out.real(0.0F);
+    writeMetadataHeader(out, Metadata::SeatHasRotationOffset, MetadataType::Byte);
+    out.byte(0);
+    writeMetadataHeader(out, Metadata::SeatRotationOffset, MetadataType::Float);
+    out.real(0.0F);
+    out.zeros(3);  // Empty property arrays and zero tick.
+    return std::move(out).finish(PacketId::SetActorData);
+}
+
+Packet previewLink(ActorId carrier, ActorId rider, bool attached)
+{
+    Writer out;
+    out.varInt(carrier);  // Unique IDs, not runtime IDs.
+    out.varInt(rider);
+    out.byte(attached ? 2 : 0);  // Passenger / remove.
+    out.zeros(6);  // Immediate=false, rider initiated=false, angular velocity=0.
+    return std::move(out).finish(PacketId::SetActorLink);
+}
+
+Packet previewYaw(ActorId rider, float yaw)
+{
+    Writer out;
+    out.varUInt(static_cast<std::uint64_t>(rider));
+    out.zeros(4);  // Leave the passenger anchor's X, Y, Z and pitch alone.
+    const auto angle = wireAngle(yaw);
+    for (int i = 0; i < 2; ++i) {
+        out.byte(1);  // Body yaw and head yaw.
+        out.byte(angle);
+    }
+    out.zeros(5);  // Grounded/force flags, zero interpolation ticks.
+    return std::move(out).finish(PacketId::MoveActorDelta);
+}
+
+Packet previewMark(ActorId actor, std::int32_t mark)
+{
+    Writer out;
+    out.varUInt(static_cast<std::uint64_t>(actor));
+    out.varUInt(1);
+    writeMetadataHeader(out, Metadata::MarkVariant, MetadataType::Int);
+    out.varInt(mark);
+    out.zeros(3);  // Empty property arrays and zero tick.
+    return std::move(out).finish(PacketId::SetActorData);
 }
 
 namespace {

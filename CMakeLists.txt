@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.29)
-project(EnderSkull VERSION 0.8.0 LANGUAGES C CXX)
+project(EnderSkull VERSION 0.9.0 LANGUAGES C CXX)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR CMAKE_SYSTEM_PROCESSOR MATCHES "[Aa][Rr][Mm]")
     message(FATAL_ERROR "This EnderSkull build targets Windows x64.")
@@ -59,6 +59,8 @@ add_library(enderskull_core STATIC
     src/java_skin.cpp
     src/packets.cpp
     src/remote_io.cpp
+    src/stand_motion.cpp
+    src/stand_probe.cpp
     src/store.cpp
 )
 target_include_directories(enderskull_core PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
@@ -67,7 +69,7 @@ target_link_libraries(enderskull_core PRIVATE
     enderskull_sqlite nlohmann_json::nlohmann_json bcrypt crypt32 ole32 windowscodecs winhttp
 )
 
-endstone_add_plugin(enderskull src/plugin.cpp)
+endstone_add_plugin(enderskull src/plugin.cpp src/stand_display.cpp)
 target_link_libraries(enderskull PRIVATE enderskull_core)
 
 foreach(target enderskull_core enderskull)
@@ -97,20 +99,14 @@ if(ENDERSKULL_BUILD_LOOK_LAB)
 endif()
 
 option(ENDERSKULL_BUILD_STAND_LAB "Build the isolated armor-stand calibration plugin" OFF)
-if(BUILD_TESTING OR ENDERSKULL_BUILD_STAND_LAB)
-    add_library(enderskull_stand_probe STATIC tools/stand_probe.cpp tools/stand_motion.cpp)
-    target_include_directories(enderskull_stand_probe PUBLIC tools)
-    target_compile_definitions(enderskull_stand_probe PRIVATE _ITERATOR_DEBUG_LEVEL=0)
-    target_compile_options(enderskull_stand_probe PRIVATE /W4 /utf-8)
-endif()
 if(BUILD_TESTING)
     add_executable(enderskull_stand_tests tests/stand_probe.cpp)
-    target_include_directories(enderskull_stand_tests PRIVATE src)
-    target_link_libraries(enderskull_stand_tests PRIVATE enderskull_stand_probe enderskull_core)
+    target_link_libraries(enderskull_stand_tests PRIVATE enderskull_core)
     target_compile_definitions(enderskull_stand_tests PRIVATE _ITERATOR_DEBUG_LEVEL=0)
     target_compile_options(enderskull_stand_tests PRIVATE /W4 /utf-8)
     add_test(NAME enderskull.stand_wire COMMAND enderskull_stand_tests wire)
     add_test(NAME enderskull.stand_lifecycle COMMAND enderskull_stand_tests lifecycle)
+    add_test(NAME enderskull.stand_overlay COMMAND enderskull_stand_tests overlay)
     add_test(NAME enderskull.stand_motion_reference COMMAND enderskull_stand_tests motion)
     add_test(NAME enderskull.stand_calibration COMMAND enderskull_stand_tests fit)
     add_test(NAME enderskull.stand_2225_golden COMMAND enderskull_stand_tests golden
@@ -118,8 +114,7 @@ if(BUILD_TESTING)
 endif()
 if(ENDERSKULL_BUILD_STAND_LAB)
     endstone_add_plugin(enderskull_stand_lab tools/stand_lab.cpp)
-    target_include_directories(enderskull_stand_lab PRIVATE src)
-    target_link_libraries(enderskull_stand_lab PRIVATE enderskull_stand_probe enderskull_core)
+    target_link_libraries(enderskull_stand_lab PRIVATE enderskull_core)
     target_compile_definitions(enderskull_stand_lab PRIVATE _ITERATOR_DEBUG_LEVEL=0)
     target_compile_options(enderskull_stand_lab PRIVATE /W4 /utf-8)
 endif()

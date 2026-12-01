@@ -1,5 +1,6 @@
 #include "stand_probe.h"
 
+#include "appearance.h"
 #include "stand_motion.h"
 
 #include <algorithm>
@@ -16,6 +17,8 @@ namespace {
 constexpr std::string_view kArmorStand = "minecraft:armor_stand";
 constexpr std::size_t kMaxPacket = 128 * 1024;
 constexpr std::size_t kMaxItemData = 64 * 1024;
+constexpr std::size_t kMaxOverlay = 4096;
+constexpr std::int16_t kPlayerHeadItem = -967;  // 1.26.60.6 vanilla item descriptor.
 constexpr std::size_t kMaxVisible = 128, kMaxEarly = 128, kMaxRecords = 256;
 constexpr std::uint64_t kEarlyTicks = 10;
 constexpr std::uint64_t kSyntheticId = std::uint64_t{1} << 61;
@@ -126,7 +129,8 @@ class Reader {
 // The ItemStack user-data NBT is fixed Little Endian. A DataItem compound is Network Little Endian.
 class Nbt {
   public:
-    Nbt(Reader &in, bool network, HeadSlot *head = nullptr) : in_(in), network_(network), head_(head)
+    Nbt(Reader &in, bool network, HeadSlot *head = nullptr, std::string_view *key = nullptr)
+        : in_(in), network_(network), head_(head), key_(key)
     {
     }
 
@@ -218,7 +222,11 @@ class Nbt {
                     in_.require(head_->tag == SkinTag::Absent);  // No ambiguous duplicate tag.
                     head_->tag = member == 8 ? SkinTag::String : SkinTag::WrongType;
                     if (member == 8) {
-                        head_->tag_bytes = text().size();
+                        const auto value = text();
+                        head_->tag_bytes = value.size();
+                        if (key_) {
+                            *key_ = value;
+                        }
                         continue;
                     }
                 }
@@ -255,6 +263,7 @@ class Nbt {
     Reader &in_;
     bool network_;
     HeadSlot *head_;
+    std::string_view *key_;
     std::size_t budget_ = 8192;
 };
 
@@ -351,7 +360,7 @@ void spawnTail(Reader &in)
     }
 }
 
-void readTag(HeadSlot &head, std::string_view payload)
+void readTag(HeadSlot &head, std::string_view payload, std::string_view &key)
 {
     if (payload.empty()) {
         return;
@@ -365,7 +374,7 @@ void readTag(HeadSlot &head, std::string_view payload)
         in.require(marker <= 0x7fff);
     }
     if (marker != 0) {
-        Nbt(in, false, &head).compound();
+        Nbt(in, false, &head, &key).compound();
     }
     for (int i = 0; i < 2; ++i) {  // CanPlaceOn and CanDestroy, fixed LE lengths.
         const auto count = in.little<std::uint32_t>();
@@ -378,12 +387,17 @@ void readTag(HeadSlot &head, std::string_view payload)
     if (!in.ok() || (in.left() != 0 && in.left() != 8)) {
         head.tag = SkinTag::Unreadable;
         head.tag_bytes = 0;
+        key = {};
     }
 }
 
-std::optional<HeadSlot> headSlot(Reader &in)
+std::optional<HeadSlot> headSlot(Reader &in, std::string_view payload,
+                                 std::optional<EquipmentOverlay> *overlay)
 {
     HeadSlot head{};
+    const auto head_start = payload.size() - in.left();
+    std::size_t head_end = head_start;
+    std::string_view key;
     for (int slot = 0; slot < 5 && in.ok(); ++slot) {
         const auto id = std::bit_cast<std::int16_t>(in.little<std::uint16_t>());
         const auto count = in.little<std::uint16_t>();
@@ -395,10 +409,21 @@ std::optional<HeadSlot> headSlot(Reader &in)
         const auto extra = in.blob(kMaxItemData);
         if (slot == 0 && in.ok()) {
             head = {id, count};
-            readTag(head, extra);
+            head_end = payload.size() - in.left();
+            readTag(head, extra, key);
         }
     }
-    return in.ok() && in.left() == 0 ? std::optional(head) : std::nullopt;
+    if (!in.ok() || in.left()) {
+        return std::nullopt;
+    }
+    if (overlay && payload.size() <= kMaxOverlay && head.item_id == kPlayerHeadItem && head.count == 1 &&
+        head.tag == SkinTag::String && isPersonaKey(key)) {
+        std::string masked(payload.substr(0, head_start));
+        masked.append(8, '\0');  // Canonical empty NetworkItemStackDescriptor.
+        masked.append(payload.substr(head_end));
+        overlay->emplace(EquipmentOverlay{std::string(key), std::string(payload), std::move(masked)});
+    }
+    return head;
 }
 
 // The 2225 delta packet sends individual presence bytes. Present positions are absolute,
@@ -479,6 +504,13 @@ bool realRuntime(std::uint64_t value)
 
 }  // namespace
 
+std::optional<std::uint64_t> runtimePrefix(std::string_view payload) noexcept
+{
+    Reader in(payload);
+    const auto id = in.var<std::uint64_t>();
+    return in.ok() && realRuntime(id) ? std::optional(id) : std::nullopt;
+}
+
 bool observes(int packet) noexcept
 {
     switch (packet) {
@@ -549,7 +581,7 @@ void Trace::feed(int packet, std::string_view payload)
     }
     if (packet == MobArmorEquipment) {
         Event event{EventKind::Head, tick_, sequence_, runtime};
-        event.head = headSlot(in);
+        event.head = headSlot(in, payload, prepare_overlays_ ? &event.equipment : nullptr);
         route(std::move(event));
     }
     else if (packet == SetActorData) {

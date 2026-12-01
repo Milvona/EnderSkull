@@ -29,6 +29,7 @@ enum class PacketId : int {
     MovePlayer = 19,
     MobArmorEquipment = 32,
     SetActorData = 39,
+    SetActorLink = 41,
     ChangeDimension = 61,
     PlayerList = 63,
     PlayerSkin = 93,
@@ -75,6 +76,10 @@ struct ActorMotion {
                                                     const WearPose &pose, std::string_view serialized_skin);
 [[nodiscard]] Packet moveWornPersona(ActorId actor, const WearPose &pose);
 [[nodiscard]] Packet moveActorPreview(ActorId actor, const WearPose &pose, ActorMotion motion);
+[[nodiscard]] Packet previewPlayerSeat(ActorId rider, Point seat);
+[[nodiscard]] Packet previewLink(ActorId carrier, ActorId rider, bool attached);
+[[nodiscard]] Packet previewYaw(ActorId rider, float yaw);
+[[nodiscard]] Packet previewMark(ActorId actor, std::int32_t mark);
 [[nodiscard]] std::optional<std::uint64_t> addedPlayerRuntimeId(std::string_view payload);
 [[nodiscard]] std::optional<std::uint64_t> armorOwnerRuntimeId(std::string_view payload);
 [[nodiscard]] std::optional<ActorId> removedActorId(std::string_view payload);
