@@ -20,6 +20,7 @@ namespace enderskull::protocol {
 
 inline constexpr int kVersion = 2225;
 inline constexpr std::string_view kGameVersion = "26.60";
+inline constexpr std::string_view kSkinEngineVersion = "1.26.60";
 
 enum class PacketId : int {
     ResourcePackStack = 7,
@@ -69,11 +70,14 @@ struct ActorMotion {
                                                 AvatarSkinIds ids = AvatarSkinIds::Preview,
                                                 AvatarForm form = AvatarForm::Full);
 [[nodiscard]] std::string serializePersonaSkin(const AvatarAppearance &appearance, std::string_view key);
+[[nodiscard]] std::optional<std::string> serializeClassicSkin(std::string_view key, std::string_view rgba,
+                                                              std::string_view version, bool slim = false);
 [[nodiscard]] std::array<Packet, 2> spawnPlacedPersona(const ActorUuid &uuid, ActorId actor, BlockPos pos,
                                                        Facing facing, std::string_view serialized_skin,
                                                        PersonaPlacement mode = PersonaPlacement::Masked);
 [[nodiscard]] std::array<Packet, 2> spawnWornPersona(const ActorUuid &uuid, ActorId actor,
-                                                    const WearPose &pose, std::string_view serialized_skin);
+                                                     const WearPose &pose, std::string_view serialized_skin,
+                                                     float scale = kAnimatedPersonaScale);
 [[nodiscard]] Packet moveWornPersona(ActorId actor, const WearPose &pose);
 [[nodiscard]] Packet moveActorPreview(ActorId actor, const WearPose &pose, ActorMotion motion);
 [[nodiscard]] Packet previewPlayerSeat(ActorId rider, Point seat);
@@ -85,6 +89,7 @@ struct ActorMotion {
 [[nodiscard]] std::optional<ActorId> removedActorId(std::string_view payload);
 [[nodiscard]] Packet playAnimation(ActorId actor, std::string_view animation, std::string_view controller,
                                    std::string_view stop_expression = "0");
+[[nodiscard]] std::array<Packet, 2> animateSmallHead(ActorId actor);
 [[nodiscard]] std::array<Packet, 3> animatePersonaHead(ActorId actor);
 [[nodiscard]] std::array<Packet, 2> despawnAvatar(const ActorUuid &uuid, ActorId actor);
 [[nodiscard]] Packet reveal(ActorId actor);

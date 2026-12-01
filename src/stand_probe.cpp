@@ -417,7 +417,7 @@ std::optional<HeadSlot> headSlot(Reader &in, std::string_view payload,
         return std::nullopt;
     }
     if (overlay && payload.size() <= kMaxOverlay && head.item_id == kPlayerHeadItem && head.count == 1 &&
-        head.tag == SkinTag::String && isPersonaKey(key)) {
+        head.tag == SkinTag::String && (isPersonaKey(key) || isClassicSkinKey(key))) {
         std::string masked(payload.substr(0, head_start));
         masked.append(8, '\0');  // Canonical empty NetworkItemStackDescriptor.
         masked.append(payload.substr(head_end));

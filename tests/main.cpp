@@ -104,12 +104,37 @@ void testTexture()
         const auto uv_bytes = static_cast<std::size_t>(width * width);
         const std::string sample(static_cast<std::size_t>(width * height * 4), '\xff');
         const auto result = enderskull::captureTexture(sample, width, height, 4);
-        require(result && result->key == hash, "RGBA and SHA-256 compatibility with original snapshot");
+        require(result && enderskull::isClassicSkinKey(result->key) &&
+                    enderskull::sha256(result->rgba) == hash,
+                "keep the original projected RGBA for compatible rendering");
         require(result->rgba.size() == uv_bytes * 4, "normalized square RGBA");
         require(std::ranges::all_of(std::string_view(result->rgba).substr(uv_bytes),
                                     [](char value) { return value == '\0'; }),
-                "body texture was not cleared");
+                "fallback projection excludes body pixels");
+        require(result->classic && result->classic->rgba.starts_with(sample) &&
+                    result->classic->rgba.size() == uv_bytes * 4 && !result->classic->slim,
+                "preserve the original full atlas independently of the fallback projection");
     }
+    const auto pixel = [](int x, int y) { return static_cast<std::size_t>((y * 64 + x) * 4); };
+    std::string legacy(64 * 32 * 4, '\0');
+    legacy[pixel(4, 20)] = 'a';
+    legacy[pixel(7, 20)] = 'b';
+    legacy[pixel(43, 20)] = 'c';
+    legacy[pixel(51, 20)] = 'd';
+    const auto mirrored = enderskull::captureTexture(legacy, 64, 32, 4, true);
+    require(
+        mirrored && mirrored->classic && !mirrored->classic->slim &&
+            mirrored->classic->rgba[pixel(20, 52)] == 'b' && mirrored->classic->rgba[pixel(23, 52)] == 'a' &&
+            mirrored->classic->rgba[pixel(40, 52)] == 'c' && mirrored->classic->rgba[pixel(32, 52)] == 'd',
+        "legacy limbs expand with mirrored faces and swapped sides using the original arm shape");
+
+    auto same_head = mirrored->classic->rgba;
+    const auto slim = enderskull::captureTexture(same_head, 64, 64, 4, true);
+    same_head[pixel(20, 20)] = 'e';
+    const auto changed_body = enderskull::captureTexture(same_head, 64, 64, 4);
+    require(slim && slim->classic && slim->classic->slim && changed_body && slim->key != mirrored->key &&
+                changed_body->key != mirrored->key && changed_body->rgba == mirrored->rgba,
+            "different full RGBA and arm variants cannot silently share the projected head key");
     require(!enderskull::captureTexture({}, 32, 32, 4), "accepts unsupported dimensions");
     require(!enderskull::captureTexture({}, 64, 64, 4), "accepts truncated texture");
 
@@ -267,10 +292,16 @@ void testJava()
         return R"json({"properties":[{"name":"signature","value":"irrelevant"},{"name":"textures","value":")json" +
                std::string(encoded) + "\"}]}";
     };
-    require(enderskull::javaProfileTexture(
-                profile("eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1"
-                        "cmUvMDEyMzQ1Njc4OUFCQ0RFRjAxMjM0NTY3ODlBQkNERUYifX19")) == kFixtureHash,
+    const auto wide_profile = enderskull::javaProfileTexture(
+        profile("eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1"
+                "cmUvMDEyMzQ1Njc4OUFCQ0RFRjAxMjM0NTY3ODlBQkNERUYifX19"));
+    require(wide_profile && wide_profile->hash == kFixtureHash && !wide_profile->slim,
             "lookup textures by property name and decode Base64");
+    const auto slim_profile = enderskull::javaProfileTexture(profile(
+        "eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1"
+        "cmUvMDEyMzQ1Njc4OUFCQ0RFRjAxMjM0NTY3ODlBQkNERUYiLCJtZXRhZGF0YSI6eyJtb2RlbCI6InNsaW0ifX19fQ=="));
+    require(slim_profile && slim_profile->hash == kFixtureHash && slim_profile->slim,
+            "Mojang profile declares the stock slim model");
     require(!enderskull::javaProfileTexture(
                 profile("eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHBzOi8vZXhhbXBsZS5pbnZhbGlkL3RleHR1cmUvMDEy"
                         "MzQ1Njc4OUFCQ0RFRjAxMjM0NTY3ODlBQkNERUYifX19")) &&
@@ -280,26 +311,42 @@ void testJava()
                 !enderskull::javaProfileTexture("{-"),
             "reject missing, malformed or off-CDN skin property");
 
-    std::optional<enderskull::Texture> legacy;
-    for (const char *filename : {"java-legacy.png", "java-modern.png"}) {
+    const auto readPng = [](const char *filename) {
         std::ifstream file(std::filesystem::path(ENDERSKULL_FIXTURES) / filename, std::ios::binary);
         require(file.good(), "open generated PNG fixture");
-        std::string png(std::istreambuf_iterator<char>{file}, {});
-        const auto skin = enderskull::decodeJavaSkin(png);
-        require(skin && skin->rgba.size() == 64 * 64 * 4, "normalize Java PNG dimensions to RGBA");
+        return std::string(std::istreambuf_iterator<char>{file}, {});
+    };
+    std::optional<std::string> legacy_projection;
+    for (const char *filename : {"java-legacy.png", "java-modern.png"}) {
+        auto png = readPng(filename);
+        const auto skin = enderskull::decodeJavaSkin(png, true);
+        require(skin && skin->classic && skin->rgba.size() == 64 * 64 * 4 &&
+                    skin->classic->rgba.size() == skin->rgba.size() &&
+                    skin->classic->slim == legacy_projection.has_value(),
+                "normalize Java PNG RGBA and use slim only for modern skins");
         require(skin->rgba.substr(0, 4) == "\x12\x34\x56\xff" &&
                     skin->rgba.substr(32 * 4, 4) == "\x51\x79\x82\x80" &&
                     skin->rgba.substr(16 * 64 * 4) == std::string(48 * 64 * 4, '\0'),
-                "base and hat RGBA preserved; body cleared");
+                "transparent legacy and modern hat pixels are preserved in the head projection");
         require(!enderskull::decodeJavaSkin(std::string_view(png).substr(0, 33)), "truncated PNG rejected");
         png[19] = 32;
         require(!enderskull::decodeJavaSkin(png), "non-Java dimensions rejected");
-        if (legacy) {
-            require(skin->key == legacy->key && skin->rgba == legacy->rgba,
-                    "equivalent 64x32 and 64x64 heads deduplicate");
+        if (legacy_projection) {
+            require(skin->rgba == legacy_projection,
+                    "equivalent 64x32 and 64x64 heads have the same legacy projection");
         }
-        legacy = skin;
+        legacy_projection = skin->rgba;
     }
+
+    constexpr auto kHatStart = 32 * 4;
+    constexpr auto kArmStart = (16 * 64 + 32) * 4;
+    const auto opaque_legacy = enderskull::decodeJavaSkin(readPng("java-legacy-opaque-hat.png"));
+    require(opaque_legacy && opaque_legacy->classic &&
+                opaque_legacy->classic->rgba.substr(0, 4) == "\x12\x34\x56\xff" &&
+                opaque_legacy->classic->rgba.substr(kHatStart, 4) == std::string_view("\x51\x79\x82\0", 4) &&
+                opaque_legacy->classic->rgba.substr(kArmStart, 4) == "\x0e\x16\x4b\xcf" &&
+                opaque_legacy->rgba.substr(kHatStart, 4) == std::string_view("\x51\x79\x82\0", 4),
+            "fully opaque legacy right half clears only hat alpha, including alpha 128");
 }
 
 void testBedrockLookup()
@@ -591,6 +638,73 @@ std::string fixtureVisual(const enderskull::AppearanceView &view)
            std::string(view.after_full_id);
 }
 
+void testClassicArmHints()
+{
+    using namespace enderskull;
+    ClassicArmHints hints;
+    AvatarCapture capture;
+    const auto observe = [&](wire::PacketId id, std::string_view payload) {
+        observeAppearancePacket(id, payload, hints, capture);
+    };
+    auto pixels = std::string(64 * 64 * 4, '\x55');
+    const auto skin = [&](bool slim, bool renamed) {
+        const auto key = std::string(64, 'a');
+        auto bytes = *wire::serializeClassicSkin(key, pixels, "1.26.60", slim);
+        if (renamed) {
+            // Real packet has no EnderSkull cache ID. Keep its texture and arm fields unchanged.
+            const auto synthetic_id = wireField("enderskull:classic:v3:" + key);
+            for (int i = 0; i < 2; ++i) {
+                bytes.replace(bytes.find(synthetic_id), synthetic_id.size(), wireField("native-skin"));
+            }
+        }
+        return bytes;
+    };
+    const auto list = [&](bool slim, ActorId actor) {
+        return wire::spawnWornPersona(kAvatarSource, actor, {{0, 64, 0}, 0, 0}, skin(slim, true))[0];
+    };
+    const auto update = [&](bool slim, bool renamed) {
+        return std::string(kAvatarSourceWire) + skin(slim, renamed) + wireField("new") + wireField("old");
+    };
+    const auto match = [&] { return hints.slim(kAvatarSource, pixels, 64, 64); };
+    const auto natural = list(true, 7);
+    observe(natural.id, natural.payload);
+    require(match() == true && !hints.slim({}, pixels, 64, 64) &&
+                !hints.slim(kAvatarSource, pixels, 128, 128),
+            "arm hints require matching UUID and image dimensions");
+    auto mismatched = pixels;
+    mismatched.back() ^= '\x01';
+    require(!hints.slim(kAvatarSource, mismatched, 64, 64), "arm hints require all original RGBA bytes");
+
+    const auto synthetic = list(false, ActorId{1} << 61);
+    observe(synthetic.id, synthetic.payload);
+    observe(wire::PacketId::PlayerSkin, update(false, false));
+    require(match() == true, "synthetic runtime and reserved skin IDs never replace natural hints");
+
+    const auto wide = update(false, true);
+    observe(wire::PacketId::PlayerSkin, std::string_view(wide).substr(0, wide.size() - 1));
+    require(match() == true, "malformed skin updates leave existing hints alone");
+    observe(wire::PacketId::PlayerSkin, wide);
+    require(match() == false, "PlayerSkin changes the arm hint without requiring a new join");
+
+    observe(wire::PacketId::PlayerSkin, fixturePlayerSkin());
+    require(!match(), "a newer Persona appearance removes the old arm hint");
+    observe(natural.id, natural.payload);
+    hints.erase(kAvatarSource);
+    require(!match(), "disconnect forgets the source");
+    observe(natural.id, natural.payload);
+    hints.clear();
+    require(!match(), "shutdown forgets all hints");
+
+    const ActorUuid viewer{0xc3};
+    require(capture.arm(viewer, kAvatarSource), "prepare simultaneous capture and arm-hint observation");
+    observe(natural.id, natural.payload + '\0');
+    require(!match() && !capture.take(viewer), "malformed list publishes neither a hint nor an avatar");
+    observe(natural.id, natural.payload);
+    const auto snapshot = capture.take(viewer);
+    require(match() == true && snapshot && !snapshot->persona && snapshot->skin_id == "native-skin",
+            "one validated packet feeds an armed capture and its arm hint");
+}
+
 void testAvatarWire()
 {
     using enderskull::readAppearances;
@@ -674,35 +788,40 @@ void testAvatarWire()
             "reject overflowing packet count");
     require(!readAppearances(wire::PacketId::AddPlayer, fixtures.front().payload),
             "do not consume unrelated packets");
+    testClassicArmHints();
 }
 
 void testAvatarCapture()
 {
-    using enderskull::ActorUuid;
-    enderskull::AvatarCapture capture;
+    using namespace enderskull;
+    AvatarCapture capture;
+    ClassicArmHints hints;
+    const auto observe = [&](std::string_view payload) {
+        observeAppearancePacket(wire::PacketId::PlayerSkin, payload, hints, capture);
+    };
     ActorUuid viewer{0xa1};
     ActorUuid other_viewer{0xa2};
     ActorUuid other_source{0xb1};
     const auto packet = fixturePlayerSkin();
 
-    capture.observe(wire::PacketId::PlayerSkin, packet);
+    observe(packet);
     require(!capture.take(viewer), "unarmed packets produce no snapshot");
     require(capture.arm(viewer, other_source), "arm preview for a selected source");
-    capture.observe(wire::PacketId::PlayerSkin, packet);
+    observe(packet);
     require(!capture.take(viewer), "ignore updates for other sources");
     require(capture.arm(viewer, kAvatarSource) && capture.arm(other_viewer, kAvatarSource),
             "replace request and share the source with another observer");
-    capture.observe(wire::PacketId::PlayerSkin, std::string_view(packet).substr(0, packet.size() - 1));
+    observe(std::string_view(packet).substr(0, packet.size() - 1));
     require(!capture.take(viewer), "do not publish a partial result");
     {
-        const std::jthread receive([&] { capture.observe(wire::PacketId::PlayerSkin, packet); });
+        const std::jthread receive([&] { observe(packet); });
     }
     const auto result = capture.take(viewer);
     require(result && result->persona && result == capture.take(other_viewer) && !capture.take(viewer),
             "arrival on another thread hands off one owned snapshot to matching observers");
 
     require(capture.arm(viewer, kAvatarSource), "arm another request");
-    capture.observe(wire::PacketId::PlayerSkin, packet);
+    observe(packet);
     capture.cancel(viewer);
     require(!capture.take(viewer), "cancel also discards completed snapshots");
     for (unsigned index = 1; index <= 8; ++index) {
@@ -819,6 +938,11 @@ void testPlacedPersona()
     constexpr Facing wall_facing{270.0F, 1, 0};
     const std::string dim = "lab:Overworld";
     constexpr BlockPos model_pos{4, 65, 3};
+    constexpr BlockPos classic_pos{5, 65, 3};
+    std::string full_rgba(64 * 64 * 4, '\x7f');
+    full_rgba.back() = '\x01';
+    const auto full_classic = captureTexture(full_rgba, 64, 64, 4, true);
+    require(full_classic && full_classic->classic, "generate complete classic store fixture");
     const auto model = decodeBedrockGlb(fixtureGlb());
     require(model.has_value(), "generate Bedrock store fixture");
     std::string model_key;
@@ -841,6 +965,8 @@ void testPlacedPersona()
                 "save and deduplicate model snapshot in the existing skins table");
         model_key = *saved_model;
         store.setHead(dim, model_pos, Head{model_key, wall_facing});
+        store.saveSkin(*full_classic);
+        store.setHead(dim, classic_pos, Head{full_classic->key, wall_facing});
     }
     {
         Store store(file.path);  // Simulate restart and repeat schema initialization.
@@ -864,12 +990,30 @@ void testPlacedPersona()
                     wire::addedPlayerRuntimeId(model_packets[1].payload) == 612,
                 "preload the geometry and atlas without presenting the source player's identity");
         const auto classic = store.loadSkin("legacy");
-        require(classic && textureWidth(classic->size()) == 64 && !store.loadPersona("legacy"),
+        require(classic && textureWidth(classic->size()) == 64 && !store.loadPersona("legacy") &&
+                    !store.loadAnimatedPersona("legacy") && !store.loadClassicSkin("legacy"),
                 "migration must preserve legacy RGBA");
+        const auto restored_classic = store.loadClassicSkin(full_classic->key);
+        require(restored_classic && restored_classic->slim && restored_classic->rgba == full_rgba &&
+                    store.loadSkin(full_classic->key) == full_classic->rgba && !store.loadClassicSkin(key) &&
+                    !store.loadClassicSkin(model_key),
+                "restore full classic RGBA and arm shape independently of Persona and offline models");
+        const auto classic_wire = wire::serializeClassicSkin(
+            full_classic->key, restored_classic->rgba, wire::kSkinEngineVersion, restored_classic->slim);
+        require(classic_wire.has_value(), "serialize complete classic skin");
+        const auto classic_packets = wire::spawnPlacedPersona(
+            uuid, 613, classic_pos, wall_facing, *classic_wire, wire::PersonaPlacement::Animated);
+        const auto classic_views = readAppearances(classic_packets[0].id, classic_packets[0].payload);
+        require(classic_views && classic_views->size() == 1 && !classic_views->front().persona &&
+                    classic_views->front().before_full_id.find(full_rgba) != std::string_view::npos &&
+                    classic_packets[1].payload.compare(77, 4, "\x6f\x12\x03\x3b", 4) == 0,
+                "replay the full classic atlas in the no-pack placement configuration at positive 0.002");
         const auto entries = store.loadChunk(dim, {0, 0});
-        require(entries.size() == 4 &&
+        require(entries.size() == 5 &&
                     std::ranges::find(entries, std::pair{floor, Head{key, floor_facing}}) != entries.end() &&
-                    std::ranges::find(entries, std::pair{wall, Head{key, wall_facing}}) != entries.end(),
+                    std::ranges::find(entries, std::pair{wall, Head{key, wall_facing}}) != entries.end() &&
+                    std::ranges::find(entries, std::pair{classic_pos, Head{full_classic->key,
+                                                                           wall_facing}}) != entries.end(),
                 "floor and wall positions, directions and asset keys survive reopening");
 
         const auto data = store.loadPersona(key);
@@ -916,11 +1060,14 @@ void testPlacedPersona()
         const auto animated = prepareAnimatedPersona(cape_key, preserved);
         require(animated == data && store.loadPersona(key) == data && validStoredPersona(cape_key, preserved),
                 "remove only the cape piece, adjust the cache IDs, keep the stored snapshot untouched");
+        require(store.savePersona(with_cape) == cape_key && store.loadPersona(cape_key) == preserved &&
+                    store.loadAnimatedPersona(cape_key) == animated && store.loadAnimatedPersona(key) == data,
+                "load only the selected render variant, without changing the persisted data");
         require(!prepareAnimatedPersona(key, tampered), "reject a corrupted snapshot");
 
         for (const auto &[pos, facing] : {std::pair{floor, floor_facing}, std::pair{wall, wall_facing}}) {
-            const auto result = wire::spawnPlacedPersona(uuid, 777, pos, facing, *animated,
-                                                         wire::PersonaPlacement::Animated);
+            const auto result =
+                wire::spawnPlacedPersona(uuid, 777, pos, facing, *animated, wire::PersonaPlacement::Animated);
             require(result[0].id == wire::PacketId::PlayerList && result[1].id == wire::PacketId::AddPlayer &&
                         result[1].payload.at(65) == '\x05' &&
                         result[1].payload.compare(77, 4, "\x6f\x12\x03\x3b", 4) == 0,
@@ -930,16 +1077,16 @@ void testPlacedPersona()
         const auto f = animatedPersonaPosition(floor, floor_facing);
         const auto w = animatedPersonaPosition(wall, wall_facing);
         const auto north = animatedPersonaPosition(wall, {180, 0, -1});
-        require(f.x == 2.5F && f.y == 64.0F && f.z == 3.5F &&
-                    w.x == 3.25F && w.y == 65.234375F && w.z == 3.5F &&
-                    north.x == 3.5F && north.y == w.y && north.z == 3.75F,
+        require(f.x == 2.5F && f.y == 64.0F && f.z == 3.5F && w.x == 3.25F && w.y == 65.234375F &&
+                    w.z == 3.5F && north.x == 3.5F && north.y == w.y && north.z == 3.75F,
                 "ground and wall align to the native block footprint independently");
 
         const auto animations = wire::animatePersonaHead(777);
         constexpr std::array<std::string_view, 3> clips{"animation.horse.baby_transform",
-                                                       "animation.horse.v2.baby_transform",
-                                                       "animation.horse.v2.baby_transform"};
-        constexpr std::array<std::string_view, 3> controllers{"__runtime_controller", "esk_fit_a", "esk_fit_b"};
+                                                        "animation.horse.v2.baby_transform",
+                                                        "animation.horse.v2.baby_transform"};
+        constexpr std::array<std::string_view, 3> controllers{"__runtime_controller", "esk_fit_a",
+                                                              "esk_fit_b"};
         for (std::size_t i = 0; i < clips.size(); ++i) {
             const auto expected = wireField(clips[i]) + wireField("default") + wireField("0") +
                                   std::string("\x0d\0\0\0", 4) + wireField(controllers[i]) +
@@ -953,17 +1100,31 @@ void testPlacedPersona()
         const auto nearby = cache.nearby(
             dim, {2, 64, 3}, 24, 16, [&](ChunkPos chunk) { return store.loadChunk(dim, chunk); },
             [](BlockPos, const Head &) { return true; });
-        require(nearby.contains(floor) && nearby.contains(wall) && nearby.contains(legacy),
+        require(nearby.contains(floor) && nearby.contains(wall) && nearby.contains(legacy) &&
+                    nearby.contains(classic_pos),
                 "ordinary and Persona heads can coexist without a pack");
         store.eraseHead(dim, floor);
     }
     {
         Store store(file.path);
         const auto entries = store.loadChunk(dim, {0, 0});
-        require(entries.size() == 3 && store.loadPersona(key) &&
+        require(entries.size() == 4 && store.loadPersona(key) &&
                     std::ranges::find(entries, std::pair{wall, Head{key, wall_facing}}) != entries.end() &&
                     std::ranges::find(entries, floor, &ChunkHeads::value_type::first) == entries.end(),
                 "breaking a head persists without deleting a shared appearance");
+    }
+    {
+        sqlite3 *db = nullptr;
+        const auto path = file.path.u8string();
+        const auto opened = sqlite3_open(reinterpret_cast<const char *>(path.c_str()), &db);
+        const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> guard(db, sqlite3_close);
+        require(opened == SQLITE_OK &&
+                    sqlite3_exec(db, "UPDATE skins SET persona_v1=substr(persona_v1,1,length(persona_v1)-1)",
+                                 nullptr, nullptr, nullptr) == SQLITE_OK,
+                "truncate Persona blobs without changing their keys or placements");
+        const Store store(file.path);
+        require(store.hasSkin(key) && !store.loadPersona(key) && !store.loadAnimatedPersona(key),
+                "neither render variant may bypass validation of a corrupt stored Persona");
     }
 }
 
@@ -1010,7 +1171,8 @@ void testEquipment()
     constexpr std::uint64_t player = 333;
     const std::string packet("\xcd\x02\0\0\0\0\0", 7);  // Runtime ID and five empty armor descriptors.
     const auto target = wire::armorOwnerRuntimeId(packet);
-    require(target && *target == player && !wire::armorOwnerRuntimeId(std::string_view(packet).substr(0, 6)) &&
+    require(target && *target == player &&
+                !wire::armorOwnerRuntimeId(std::string_view(packet).substr(0, 6)) &&
                 !wire::armorOwnerRuntimeId(std::string(6, '\0')) &&
                 !wire::armorOwnerRuntimeId(std::string(10, '\x80') + packet),
             "read the armor target from 2225, not the event recipient");
@@ -1051,7 +1213,8 @@ void testEquipment()
     helmet.update("head-A", seq, load);
     helmet.reset();
     helmet.update("head-A", seq, load);
-    require(helmet.visual() == "head-A" && helmet.revision() == 4, "re-read retained head on rejoin or reset");
+    require(helmet.visual() == "head-A" && helmet.revision() == 4,
+            "re-read retained head on rejoin or reset");
     helmet.update(std::nullopt, seq, load);
     require(!helmet.visual() && seq == 4, "unequip or switch to a non-Persona helmet");
     require(!otherWearClient(player, player, false) && !otherWearClient(444, player, true) &&
@@ -1125,8 +1288,8 @@ void testWear()
     run(35);  // Equip a different head before the previous skin warms up.
     targets.clear();
     run(65);
-    const decltype(events) wanted{{'s', id}, {'m', id}, {'r', id}, {'a', id}, {'m', id}, {'x', id},
-                                  {'s', id + 1}, {'x', id + 1}, {'s', id + 2}, {'x', id + 2}};
+    const decltype(events) wanted{{'s', id}, {'m', id},     {'r', id},     {'a', id},     {'m', id},
+                                  {'x', id}, {'s', id + 1}, {'x', id + 1}, {'s', id + 2}, {'x', id + 2}};
     require(events == wanted, "idle, look, reveal, teleport rebuild, swap and unequip cancel old packets");
 }
 

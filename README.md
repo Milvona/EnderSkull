@@ -29,7 +29,9 @@ EnderSkull uses the **server locale** reported by Endstone, not the player's cli
 
 旧用法 `/ensk <在线玩家名>` 仍可使用。Bedrock 名字有空格时加双引号；如果名字与子命令同名，使用 `/ensk bedrock <名字>`。传入材质 URL 时建议加双引号。Java 仅接受官方 `textures.minecraft.net/texture/…` 材质，实际请求统一用 HTTPS，不跟随跳转。账号可查但没有可用公开皮肤时，不会用默认皮肤替代。
 
-普通 Bedrock、Java 和 Persona 头颅共用 `EnderSkull` 物品 NBT 键及同一套 SQLite 放置记录。已有 `plugins/enderskull/skulls.sqlite3` 可直接保留。Java 支持 64×32、64×64 PNG；Bedrock 另支持标准 UV 的 128×128 皮肤。只保留头部和帽层。
+普通 Bedrock、Java 和 Persona 头颅共用 `EnderSkull` 物品 NBT 键及同一套 SQLite 放置记录。新取得的普通皮肤保存完整 RGBA，使用原版玩家几何及幼马动画，只放大头部，不需要资源包。Java 支持 64×32、64×64 PNG；Bedrock 另支持标准 UV 的 128×128 皮肤。Java 账号保留官方细臂标记，在线 Bedrock 在原始外观广播与当前像素吻合时保留实际臂型；缺少标记时使用宽臂。已有数据库可直接保留；旧头颅只存了头部贴图，原样兼容，重新获取才会保存完整皮肤。
+
+旧式 Java 64×32 贴图若带不透明的占位帽层，会在导入时按旧版规则处理；真实的透明帽层像素以及 64×64 皮肤不受影响。
 
 ## 离线 Bedrock 头颅
 
@@ -53,13 +55,13 @@ EnderSkull uses the **server locale** reported by Endstone, not the player's cli
 
 按 [2225 SerializedSkin](https://github.com/Mojang/bedrock-protocol-docs/blob/v1.26.60/json/SerializedSkin.json) 读取 Endstone 对外广播的 `PlayerList ADD` / `PlayerSkin`。只有发放物品时才持久化外观，不保存源玩家的身份资料。假玩家使用独立 UUID，不包含源玩家的 XUID、PlayFab ID 或 ProfileHash，也不将外观标为可信。客户端的皮肤设置和资源可用性仍生效。
 
-时序：`PlayerList ADD` 预载 → `AddPlayer` 以隐藏状态出生（头部模式同时设置遮罩标记）→ 刷新时显形；Persona 头部额外留出约一秒供客户端加载部件，这不是加载确认。预览清除、超时和世界头颅退出视野时都先移除实体，再移除对应列表条目。普通头颅仍用下文原有路径。
+时序：`PlayerList ADD` 预载 → `AddPlayer` 以隐藏状态出生（资源包头部模式同时设置遮罩标记）→ 刷新时显形；额外留出时间供客户端加载外观，这不是加载确认。预览清除、超时和世界头颅退出视野时都先移除实体，再移除对应列表条目。
 
-## Persona：装备槽穿戴（0.8.0-equip.1）
+## 玩家装备槽穿戴
 
-将 `/ensk avatar give` 发放的 Persona 头颅放入**头盔槽**即可装备，取出或换成普通盔甲即结束；只拿在手上不生效。不需要穿戴指令，也不需要资源包。物品、库存同步和玩家原皮肤保持原版；重连、重生或切维度后按真实头盔槽重新建立显示，不为穿戴另外写存档。
+将完整皮肤的普通头颅或 `/ensk avatar give` 发放的 Persona 头颅放入**头盔槽**即可装备，取出或换成普通盔甲即结束；只拿在手上不生效。不需要穿戴指令，也不需要资源包。物品、库存同步和玩家原皮肤保持原版；重连、重生或切维度后按真实头盔槽重新建立显示，不为穿戴另外写存档。
 
-参考 [SkinHelper 的 setArmor 与进服初始化 Hook](https://github.com/Milvona/SkinHelper/blob/6543b4467beb744a3fbd50e9b262276b603a9884/src/skull/GeyserSkullWear.cpp#L153-L239)，按装备变化和已初始化会话驱动。Endstone 0.11.15 的公开 API 未提供 `setArmor` 事件：用 `PacketSendEvent` 监听 2225 `MobArmorEquipment`，仅提取包体中的佩戴者运行时 ID，合并通知；主线程读取 `PlayerInventory::getHelmet()`，以已提交的物品类型、`EnderSkull` NBT 和有效 Persona 快照为准。进服/重生/切维度主动排队读一次，20 tick 低频补查缺少广播的变更。快照没有变更时不重读 SQLite、不重生实体。
+参考 [SkinHelper 的 setArmor 与进服初始化 Hook](https://github.com/Milvona/SkinHelper/blob/6543b4467beb744a3fbd50e9b262276b603a9884/src/skull/GeyserSkullWear.cpp#L153-L239)，按装备变化和已初始化会话驱动。Endstone 0.11.15 的公开 API 未提供 `setArmor` 事件：用 `PacketSendEvent` 监听 2225 `MobArmorEquipment`，仅提取包体中的佩戴者运行时 ID，合并通知；主线程读取 `PlayerInventory::getHelmet()`，以真实装备槽中的 `EnderSkull` NBT 和有效完整皮肤快照为准。进服/重生/切维度主动排队读一次，20 tick 低频补查缺少广播的变更。快照没有变更时不重读 SQLite、不重生实体。
 
 原版幼马动画保留 `0.002` 假玩家的头饰和染色。同维度、24 格内且已收到真人 `AddPlayer` 的旁观者才收假实体；其位置和角度变化经 `MovePlayer Normal` 同步，不发骑乘 Link。本人及同连接分屏始终排除，不依赖 F5 状态，不会被自己的假头遮挡；本人在第三人称也只看到原版头颅。潜行、滑翔、飞行、入水或岩浆等非站立姿势暂不显示假头。未改写真实护甲的渲染包，旁观者最终对齐、叠画和快速跟随仍需双端实测。
 
@@ -70,8 +72,8 @@ EnderSkull uses the **server locale** reported by Endstone, not the player's cli
 | 放置前 | 在 `BlockPlaceEvent` 的 Monitor 阶段读取主手 NBT、候选位置与朝向。不提前修改方块或发包。 |
 | 放置后 | 由主线程刷新确认目标区块已加载、真实方块与预期一致，再提交记录。破坏也在确认后删除记录；区块卸载只清可见性。 |
 | 客户端初始化 | 等待 `PlayerJoinEvent` 后才建立观察者场景；切维度、重生时清掉旧场景，再进入下一轮刷新。 |
-| 普通贴图与显形 | 隐藏的 `AddPlayer` → `PlayerList ADD` 带皮肤 → `PlayerList REMOVE` → 5 tick 后 `SetActorData` 显形。 |
-| Persona 贴图与显形 | 先下发保存的完整外观 → 隐藏状态生成带遮罩的实体 → 约 1 秒后显形。按观察者分批发送；刷新始终先移除不再可见的实体，不会把已移除的实体重新显形。 |
+| 旧版头部贴图 | 继续由旧版头部几何渲染，不尝试补全原本没存下来的身体贴图。 |
+| 完整皮肤与显形 | 先下发保存的完整外观 → 隐藏状态生成实体 → 稳定后显形并播放原版动画；有旧遮罩包的 Persona 放置仍保留遮罩模式。 |
 
 [SkinHelper 的头颅 Hook](https://github.com/Milvona/SkinHelper/blob/main/src/skull/GeyserCustomSkull.cpp) 是世界端顺序的参考；[Geyser 的贴图逻辑](https://github.com/GeyserMC/Geyser/blob/1db6e739cbd958285ab96d0f35782de767c2612e/core/src/main/java/org/geysermc/geyser/skin/SkullSkinManager.java) 是新版 PlayerList 流程的参考。
 
@@ -112,6 +114,16 @@ ctest --preset windows-release
 
 ## 盔甲架佩戴
 
-把 `/ensk avatar give` 发放的 Persona 头颅右键装备到盔甲架即可，不需要资源包或实验插件。头部保留原始 Persona 模型，跟随原版 13 个姿势、整架移动和受击晃动；取下方式与原版相同。物品和姿势由基岩版存档，重新加载时自动恢复显示。
+把保存了完整皮肤的普通或 Persona 头颅右键装备到盔甲架即可，不需要资源包或实验插件。头部沿用该皮肤的原始模型，跟随原版 13 个姿势、整架移动和受击晃动；取下方式与原版相同。物品和姿势由基岩版存档。
 
-只替换 26.60 客户端看到的头部外观，不修改盔甲架装备、掉落、玩家穿戴或放置。普通头颅和头盔、找不到 Persona 快照、以及非直立或非标准比例的架子保留原版显示。动态细节与回归见[盔甲架诊断与校准](docs/armor-stand-lab.md)。
+只替换 26.60 客户端看到的头部外观，不修改盔甲架的装备或掉落。原版装备、旧版裁剪皮肤、缺失快照，以及非直立或非标准比例的架子保留原版显示。动态细节与回归见[盔甲架诊断与校准](docs/armor-stand-lab.md)。
+
+## 物品展示框
+
+完整皮肤的普通和 Persona 头颅可放入普通或发光展示框。动画头颅宽约 3/8 格，按框的六个安装面及八档原版旋转居中显示；插入、旋转、取出和存档由原版游戏处理，无需资源包。
+
+插件从 26.60 方块实体更新以及 [Mojang 区块快照](https://github.com/Mojang/bedrock-protocol-docs/blob/main/additional_docs/SubChunk%20Request%20System%20v1.18.10.md) 读取真实展示框。仅在对应客户端的假头准备好后隐藏原物品外观，不写世界、方块实体或库存。旧版裁剪皮肤、离线 3D 模型和未识别的数据走原版显示。
+
+展示框里的假玩家始终固定在框中央。每次旋转只发一个绝对方向标记，原版龙头动画在同一次求值中更新头骨角度和枢轴补偿。这样连点时不会用新角度配上仍在插值的旧位置；不限制原版旋转速度。
+
+原版 Windows 1.26.60.05 单客户端、无资源包：已用重新导入的 Notch 皮肤验证六面、普通框与发光框、墙面八档、地板与天花板的 45° 转动、取出和重启恢复。墙面、地板、天花板各发送 32 次连续右键，另在地板以约 9 秒发送 80 次，抽帧未见原先的偏移。普通 Bedrock 与 Persona 展示框仍需分别做实机回归。

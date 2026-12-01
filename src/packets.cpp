@@ -2,6 +2,7 @@
 
 #include "appearance.h"
 #include "bedrock_model.h"
+#include "classic_geometry.h"
 #include "head_mask_config.h"
 #include "wear.h"
 
@@ -18,7 +19,8 @@ constexpr std::uint64_t kInvisible = 1U << 5;
 constexpr std::uint32_t kUnknownPlatform = 0xffffffffU;
 constexpr std::uint32_t kPlayerListColor = 0xffc0c0c0U;
 constexpr float kHitbox = 0.001F;
-constexpr float kPlayerMoveHeight = 1.62F;  // Player movement uses the unscaled eye position; AddPlayer uses the origin.
+constexpr float kPlayerMoveHeight =
+    1.62F;  // Player movement uses the unscaled eye position; AddPlayer uses the origin.
 
 enum class Metadata : std::uint8_t {
     Flags = 0,
@@ -43,6 +45,9 @@ enum class MetadataType : std::uint8_t {
 };
 
 constexpr std::string_view kResourcePatch = R"({"geometry":{"default":"geometry.enderskull.head"}})";
+constexpr std::string_view kWideResourcePatch = R"({"geometry":{"default":"geometry.humanoid.custom"}})";
+constexpr std::string_view kSlimResourcePatch = R"({"geometry":{"default":"geometry.humanoid.customSlim"}})";
+constexpr std::string_view kWidenHead = "animation.horse.v2.baby_transform";
 // Adapted from Geyser's skull geometry (see LICENSE).
 constexpr std::string_view kGeometry = R"json({
     "format_version":"1.10.0",
@@ -163,14 +168,15 @@ void writeMetadata(Writer &out, bool spawning, float scale = kPlacedHeadScale, s
 }
 
 void writeSkin(Writer &out, std::string_view skin_id, std::string_view rgba, std::string_view version,
-               std::string_view geometry = kGeometry)
+               std::string_view geometry = kGeometry, std::string_view resource_patch = kResourcePatch,
+               bool slim = false, bool overrides = false)
 {
     const int width = textureWidth(rgba.size());
     if (width == 0) {
         throw std::invalid_argument("Invalid head texture size");
     }
     out.blob(skin_id);
-    out.blob(kResourcePatch);
+    out.blob(resource_patch);
     out.littleEndian(static_cast<std::uint32_t>(width));
     out.littleEndian(static_cast<std::uint32_t>(width));
     out.blob(rgba);
@@ -182,12 +188,13 @@ void writeSkin(Writer &out, std::string_view skin_id, std::string_view rgba, std
     out.blob({});  // Animation data
     out.blob({});  // Cape ID
     out.blob(skin_id);
-    out.byte(1);                         // Wide arms (unused by head geometry)
+    out.byte(slim ? 0 : 1);              // Slim or wide arms, as pinned in v2225
     out.littleEndian(std::uint32_t{0});  // Skin color
     out.varUInt(0);                      // Persona pieces
     out.varUInt(0);                      // Persona tint colors
-    out.byte(1);                         // Premium geometry
-    out.zeros(4);                        // Other appearance flags
+    out.byte(1);                         // Premium asset, matching Geyser's transmitted skin
+    out.zeros(3);                        // Not Persona, Persona cape or primary user
+    out.byte(overrides ? 1 : 0);         // OverridesPlayerAppearance
     out.blob("true");                    // Client-side skin trust for this synthetic head actor
     out.blob({});                        // Profile hash
 }
@@ -326,6 +333,19 @@ std::string serializePersonaSkin(const AvatarAppearance &appearance, std::string
     return std::move(out).finish();
 }
 
+std::optional<std::string> serializeClassicSkin(std::string_view key, std::string_view rgba,
+                                                std::string_view version, bool slim)
+{
+    if (!isClassicSkinKey(key) || textureWidth(rgba.size()) == 0) {
+        return std::nullopt;
+    }
+    Writer out;
+    // Match Geyser's complete stock humanoids; only stock animation shrinks the body.
+    writeSkin(out, "enderskull:classic:v3:" + std::string(key), rgba, version, kStockClassicGeometry,
+              slim ? kSlimResourcePatch : kWideResourcePatch, slim, true);
+    return std::move(out).finish();
+}
+
 std::array<Packet, 2> spawnPlacedPersona(const ActorUuid &uuid, ActorId actor, BlockPos pos, Facing facing,
                                          std::string_view serialized_skin, PersonaPlacement mode)
 {
@@ -337,10 +357,10 @@ std::array<Packet, 2> spawnPlacedPersona(const ActorUuid &uuid, ActorId actor, B
 }
 
 std::array<Packet, 2> spawnWornPersona(const ActorUuid &uuid, ActorId actor, const WearPose &pose,
-                                       std::string_view serialized_skin)
+                                       std::string_view serialized_skin, float scale)
 {
     return {listPlayer(uuid, actor, {}, [&](Writer &out) { out.raw(serialized_skin); }),
-            addPlayer(uuid, actor, pose.origin, pose.yaw, kAnimatedPersonaScale, 0, pose.pitch)};
+            addPlayer(uuid, actor, pose.origin, pose.yaw, scale, 0, pose.pitch)};
 }
 
 Packet moveWornPersona(ActorId actor, const WearPose &pose)
@@ -353,7 +373,7 @@ Packet moveWornPersona(ActorId actor, const WearPose &pose)
     out.real(pose.pitch);
     out.real(pose.yaw);
     out.real(pose.yaw);  // The small avatar's body and head turn together.
-    out.zeros(5);  // Normal, not grounded, no link, no teleport payload, no predicted input tick.
+    out.zeros(5);        // Normal, not grounded, no link, no teleport payload, no predicted input tick.
     return std::move(out).finish(PacketId::MovePlayer);
 }
 
@@ -372,7 +392,7 @@ Packet moveActorPreview(ActorId actor, const WearPose &pose, ActorMotion motion)
     out.varUInt(static_cast<std::uint64_t>(actor));
     if (!motion.delta) {
         out.byte(static_cast<std::uint8_t>((motion.on_ground ? 1 : 0) | (motion.teleport ? 2 : 0) |
-                                          (motion.force_move ? 4 : 0) | (motion.force_completion ? 8 : 0)));
+                                           (motion.force_move ? 4 : 0) | (motion.force_completion ? 8 : 0)));
     }
     for (const float component : {pose.origin.x, pose.origin.y + kPlayerMoveHeight, pose.origin.z}) {
         if (motion.delta) {
@@ -424,7 +444,7 @@ Packet previewLink(ActorId carrier, ActorId rider, bool attached)
     out.varInt(carrier);  // Unique IDs, not runtime IDs.
     out.varInt(rider);
     out.byte(attached ? 2 : 0);  // Passenger / remove.
-    out.zeros(6);  // Immediate=false, rider initiated=false, angular velocity=0.
+    out.zeros(6);                // Immediate=false, rider initiated=false, angular velocity=0.
     return std::move(out).finish(PacketId::SetActorLink);
 }
 
@@ -519,12 +539,17 @@ Packet playAnimation(ActorId actor, std::string_view animation, std::string_view
     return std::move(out).finish(PacketId::AnimateEntity);
 }
 
+std::array<Packet, 2> animateSmallHead(ActorId actor)
+{
+    return {playAnimation(actor, "animation.horse.baby_transform", "__runtime_controller"),
+            playAnimation(actor, kWidenHead, "esk_fit_a")};
+}
+
 std::array<Packet, 3> animatePersonaHead(ActorId actor)
 {
-    // The old horse clip offsets the tiny model scale; two independent v2 tracks add a cover margin.
-    constexpr std::string_view widen = "animation.horse.v2.baby_transform";
-    return {playAnimation(actor, "animation.horse.baby_transform", "__runtime_controller"),
-            playAnimation(actor, widen, "esk_fit_a"), playAnimation(actor, widen, "esk_fit_b")};
+    // The old horse clip offsets the tiny scale; a second v2 track adds the stand/placed cover margin.
+    auto tracks = animateSmallHead(actor);
+    return {std::move(tracks[0]), std::move(tracks[1]), playAnimation(actor, kWidenHead, "esk_fit_b")};
 }
 
 std::array<Packet, 2> despawnAvatar(const ActorUuid &uuid, ActorId actor)

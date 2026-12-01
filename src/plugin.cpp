@@ -1,6 +1,8 @@
+#include "animated_skin.h"
 #include "appearance.h"
 #include "bedrock_lookup.h"
 #include "chunk_cache.h"
+#include "frame_display.h"
 #include "java_worker.h"
 #include "messages.h"
 #include "packets.h"
@@ -41,7 +43,7 @@ constexpr auto kAvatarWait = std::chrono::seconds(45);
 constexpr auto kAvatarRejoinWait = std::chrono::seconds(60);
 constexpr auto kAvatarLifetime = std::chrono::seconds(60);
 constexpr auto kPackHandshakeLifetime = std::chrono::seconds(90);
-constexpr std::uint64_t kPersonaHeadRevealFrames = 4;
+constexpr std::uint64_t kAnimatedHeadRevealFrames = 4;
 constexpr std::uint64_t kWearReconcileTicks = 20;
 constexpr std::size_t kWearViewLimit = 8;
 
@@ -51,7 +53,8 @@ struct FrameSkin {
     std::optional<std::string> stored;
     std::optional<std::string> animated;
     std::optional<HeadModel> model;
-    bool prepared = false;
+    bool stored_loaded = false;
+    bool animated_loaded = false;
 };
 
 using FrameSkins = std::unordered_map<std::string, FrameSkin>;
@@ -376,6 +379,7 @@ class EnderSkullPlugin : public endstone::Plugin {
             viewers_[player->getUniqueId()].ready_frame = frame_ + 1;
             wear_audience_.addPlayer(*player);
             stand_display_.join(*player);
+            frame_display_.join(*player);
         }
 
         registerEvent(&EnderSkullPlugin::onPlace, *this, endstone::EventPriority::Monitor, true);
@@ -386,7 +390,7 @@ class EnderSkullPlugin : public endstone::Plugin {
         registerEvent(&EnderSkullPlugin::onQuit, *this);
         registerEvent(&EnderSkullPlugin::onDimension, *this);
         registerEvent(&EnderSkullPlugin::onRespawn, *this);
-        registerEvent(&EnderSkullPlugin::onStandPacket, *this, endstone::EventPriority::Highest, true);
+        registerEvent(&EnderSkullPlugin::onDisplayPacket, *this, endstone::EventPriority::Highest, true);
         ensureAvatarListener();  // Observe committed equipment and visibility; never edit inventory packets.
         refresh_task_ =
             server.getScheduler().runTaskTimer(*this, [this] { refresh(); }, kRefreshTicks, kRefreshTicks);
@@ -396,6 +400,7 @@ class EnderSkullPlugin : public endstone::Plugin {
                 refreshWear();
                 try {
                     stand_display_.refresh(getServer(), *store_, next_actor_);
+                    frame_display_.refresh(getServer(), *store_, chunks_, next_actor_);
                 }
                 catch (const std::exception &error) {
                     getLogger().error(msg::kRefreshFailed.get(serverLanguage(getServer()), error.what()));
@@ -420,6 +425,7 @@ class EnderSkullPlugin : public endstone::Plugin {
             return;
         }
         stand_display_.clear(getServer());
+        frame_display_.clear(getServer());
         for (const auto *player : getServer().getOnlinePlayers()) {
             if (const auto it = viewers_.find(player->getUniqueId()); it != viewers_.end()) {
                 clearAvatar(*player, it->second);
@@ -430,6 +436,7 @@ class EnderSkullPlugin : public endstone::Plugin {
         wear_audience_.clear();
         had_worn_ = false;
         avatar_capture_.clear();
+        classic_arms_.clear();
         avatar_rejoins_.clear();
         {
             const std::scoped_lock lock(pack_mutex_);
@@ -512,14 +519,8 @@ class EnderSkullPlugin : public endstone::Plugin {
 
     void readHelmet(const endstone::Player &player, HelmetWear &state)
     {
-        auto key = skullSkinKey(player.getInventory().getHelmet());
-        if (key && !isPersonaKey(*key)) {
-            key.reset();
-        }
-        state.update(std::move(key), wear_revision_, [&](std::string_view id) {
-            const auto snapshot = store_->loadPersona(id);
-            return snapshot ? prepareAnimatedPersona(id, *snapshot) : std::nullopt;
-        });
+        state.update(skullSkinKey(player.getInventory().getHelmet()), wear_revision_,
+                     [&](std::string_view id) { return loadAnimatedSkin(*store_, id); });
     }
 
     static void removeWear(const endstone::Player &player, const WearActor &actor)
@@ -577,7 +578,10 @@ class EnderSkullPlugin : public endstone::Plugin {
                 const Point feet{location.getX(), location.getY(), location.getZ()};
                 const auto pose = wearPose(feet, location.getPitch(), location.getYaw());
                 if (pose && !address.getHostname().empty() && address.getPort() != 0) {
-                    active.push_back({runtime, address, dimensionKey(owner->getDimension()), feet,
+                    active.push_back({runtime,
+                                      address,
+                                      dimensionKey(owner->getDimension()),
+                                      feet,
                                       {helmet.revision(), *pose, *helmet.visual()}});
                 }
             }
@@ -599,7 +603,8 @@ class EnderSkullPlugin : public endstone::Plugin {
                 for (const auto &target : active) {
                     // No wearer or same-connection split-screen recipient ever gets this fake actor.
                     if (!otherWearClient(viewer_id, target.id, target.address == address) ||
-                        target.dimension != dimension || distanceSquared(position, target.feet) > kRadius * kRadius ||
+                        target.dimension != dimension ||
+                        distanceSquared(position, target.feet) > kRadius * kRadius ||
                         !wear_audience_.sees(address, target.id)) {
                         continue;
                     }
@@ -612,12 +617,15 @@ class EnderSkullPlugin : public endstone::Plugin {
                     viewer_id, targets, next_actor_, wear_tick_,
                     [&](ActorId id, const WearTarget &target) {
                         const WearActor actor{randomActorUuid(), id};
-                        for (const auto &packet : protocol::spawnWornPersona(actor.uuid, id, target.pose, target.skin)) {
+                        for (const auto &packet :
+                             protocol::spawnWornPersona(actor.uuid, id, target.pose, target.skin)) {
                             send(*viewer, packet);
                         }
                         return actor;
                     },
-                    [&](ActorId id, const WearPose &pose) { send(*viewer, protocol::moveWornPersona(id, pose)); },
+                    [&](ActorId id, const WearPose &pose) {
+                        send(*viewer, protocol::moveWornPersona(id, pose));
+                    },
                     [&](ActorId id) { send(*viewer, protocol::reveal(id)); },
                     [&](ActorId id) {
                         for (const auto &packet : protocol::animatePersonaHead(id)) {
@@ -710,9 +718,10 @@ class EnderSkullPlugin : public endstone::Plugin {
         }
     }
 
-    void onStandPacket(endstone::PacketSendEvent &event)
+    void onDisplayPacket(endstone::PacketSendEvent &event)
     {
         stand_display_.observe(event);
+        frame_display_.observe(event);
     }
 
     void onAvatarPacket(endstone::PacketSendEvent &event)
@@ -724,7 +733,7 @@ class EnderSkullPlugin : public endstone::Plugin {
             wear_audience_.observe(id, event.getAddress(), event.getPayload());
         }
         if (id == protocol::PacketId::PlayerList || id == protocol::PacketId::PlayerSkin) {
-            avatar_capture_.observe(id, event.getPayload());
+            observeAppearancePacket(id, event.getPayload(), classic_arms_, avatar_capture_);
         }
         else if (id == protocol::PacketId::ResourcePackStack && event.getSubClientId() == 0) {
             const auto address = event.getAddress();
@@ -828,7 +837,7 @@ class EnderSkullPlugin : public endstone::Plugin {
             protocol::spawnAvatar(uuid, actor, anchor.position, anchor.yaw, *appearance, ids, form);
         removeAvatar(viewer, state);
         // Persona pieces load asynchronously on the client. Avoid immediately showing its fallback skin.
-        const auto delay = form == AvatarForm::Head && appearance->persona ? kPersonaHeadRevealFrames : 1;
+        const auto delay = form == AvatarForm::Head && appearance->persona ? kAnimatedHeadRevealFrames : 1;
         state.avatar.emplace(uuid, actor, Clock::now() + kAvatarLifetime, appearance, anchor, ids, form,
                              frame_ + delay);
         for (const auto &packet : packets) {
@@ -981,8 +990,11 @@ class EnderSkullPlugin : public endstone::Plugin {
     {
         const auto skin = source.getSkin();
         const auto &image = skin.getImage();
+        const auto slim =
+            classic_arms_.slim(avatarPlayerId(source), image.getData(), image.getWidth(), image.getHeight())
+                .value_or(false);
         const auto texture =
-            captureTexture(image.getData(), image.getWidth(), image.getHeight(), image.getDepth());
+            captureTexture(image.getData(), image.getWidth(), image.getHeight(), image.getDepth(), slim);
         if (texture) {
             giveHead(player, *texture, msg::kPlayerHead.get(serverLanguage(getServer()), source.getName()));
         }
@@ -1095,7 +1107,10 @@ class EnderSkullPlugin : public endstone::Plugin {
     void onChunkUnload(endstone::ChunkUnloadEvent &event)
     {
         const auto &chunk = event.getChunk();
-        chunks_.unload(dimensionKey(chunk.getDimension()), chunkPosition(chunk));
+        const auto dimension = dimensionKey(chunk.getDimension());
+        const auto pos = chunkPosition(chunk);
+        chunks_.unload(dimension, pos);
+        frame_display_.unload(dimension, pos);
     }
 
     void onJoin(endstone::PlayerJoinEvent &event)
@@ -1108,6 +1123,7 @@ class EnderSkullPlugin : public endstone::Plugin {
         viewer.head_mask = takeHeadMask(player);
         wear_audience_.addPlayer(player);
         stand_display_.join(player);
+        frame_display_.join(player);
         if (!avatar_rejoins_.empty()) {
             const auto id = avatarPlayerId(player);
             if (const auto it = avatar_rejoins_.find(id); it != avatar_rejoins_.end()) {
@@ -1121,6 +1137,8 @@ class EnderSkullPlugin : public endstone::Plugin {
     {
         const auto &player = event.getPlayer();
         stand_display_.forget(player);
+        frame_display_.forget(player);
+        classic_arms_.erase(avatarPlayerId(player));
         wear_audience_.forgetPlayer(player);
         if (const auto it = viewers_.find(player.getUniqueId()); it != viewers_.end()) {
             if (const auto &request = it->second.avatar_request) {
@@ -1212,13 +1230,13 @@ class EnderSkullPlugin : public endstone::Plugin {
             [&](ChunkPos chunk) { return store_->loadChunk(state.dimension, chunk); },
             [&](BlockPos pos, const Head &) { return hasHead(dimension, pos); });
 
-        bool large_spawned = false;  // Stagger large model snapshots when a viewer enters range.
+        bool large_spawned = false;  // Stagger visual snapshots when a viewer enters range.
         state.view.refresh(
             nearby, next_actor_, frame_,
             [&](ActorId actor, BlockPos pos, const Head &head) -> std::optional<HeadActor> {
                 const bool persona = isPersonaKey(head.skin_key);
                 const bool model = isModelKey(head.skin_key);
-                if ((persona || model) && large_spawned) {
+                if (large_spawned && (persona || model || isClassicSkinKey(head.skin_key))) {
                     return std::nullopt;
                 }
                 const auto [it, inserted] = skins.try_emplace(head.skin_key);
@@ -1227,9 +1245,11 @@ class EnderSkullPlugin : public endstone::Plugin {
                     if (model) {
                         skin.model = store_->loadModel(head.skin_key);
                     }
-                    else {
-                        skin.stored =
-                            persona ? store_->loadPersona(head.skin_key) : store_->loadSkin(head.skin_key);
+                    else if (!persona) {
+                        skin.animated = loadAnimatedSkin(*store_, head.skin_key);
+                        if (!skin.animated) {
+                            skin.stored = store_->loadSkin(head.skin_key);
+                        }
                     }
                 }
                 if (model) {
@@ -1245,32 +1265,39 @@ class EnderSkullPlugin : public endstone::Plugin {
                     large_spawned = true;
                     return HeadActor{actor, frame_ + 2, uuid};
                 }
-                if (!skin.stored || (!persona && textureWidth(skin.stored->size()) == 0)) {
-                    return std::nullopt;
-                }
-                const auto uuid = randomActorUuid();
-                if (persona) {
-                    const bool animated = !state.head_mask;
-                    if (animated && !skin.prepared) {
-                        skin.animated = prepareAnimatedPersona(head.skin_key, *skin.stored);
-                        skin.prepared = true;
+                if (persona || skin.animated) {
+                    const bool animated = !persona || !state.head_mask;
+                    if (persona && animated && !skin.animated_loaded) {
+                        skin.animated = skin.stored ? prepareAnimatedPersona(head.skin_key, *skin.stored)
+                                                    : store_->loadAnimatedPersona(head.skin_key);
+                        skin.animated_loaded = true;
+                    }
+                    else if (persona && !animated && !skin.stored_loaded) {
+                        skin.stored = store_->loadPersona(head.skin_key);
+                        skin.stored_loaded = true;
                     }
                     const auto &visual = animated ? skin.animated : skin.stored;
                     if (!visual) {
                         return std::nullopt;
                     }
-                    const auto mode = animated ? protocol::PersonaPlacement::Animated
-                                               : protocol::PersonaPlacement::Masked;
-                    for (const auto &packet : protocol::spawnPlacedPersona(uuid, actor, pos, head.facing, *visual,
-                                                                          mode)) {
+                    const auto mode =
+                        animated ? protocol::PersonaPlacement::Animated : protocol::PersonaPlacement::Masked;
+                    const auto uuid = randomActorUuid();
+                    for (const auto &packet :
+                         protocol::spawnPlacedPersona(uuid, actor, pos, head.facing, *visual, mode)) {
                         send(player, packet);
                     }
                     large_spawned = true;
-                    const auto reveal = frame_ + kPersonaHeadRevealFrames;
+                    const auto reveal = frame_ + kAnimatedHeadRevealFrames;
                     return HeadActor{actor, reveal, uuid, animated ? reveal + 2 : 0};
                 }
-                for (const auto &packet : protocol::spawn(uuid, actor, modelPosition(pos, head.facing),
-                                                          head.facing.yaw, head.skin_key, *skin.stored, version)) {
+                if (!skin.stored || textureWidth(skin.stored->size()) == 0) {
+                    return std::nullopt;
+                }
+                const auto uuid = randomActorUuid();
+                for (const auto &packet :
+                     protocol::spawn(uuid, actor, modelPosition(pos, head.facing), head.facing.yaw,
+                                     head.skin_key, *skin.stored, version)) {
                     send(player, packet);
                 }
                 return HeadActor{actor, frame_ + 1, {}};
@@ -1291,11 +1318,13 @@ class EnderSkullPlugin : public endstone::Plugin {
     std::shared_ptr<endstone::Task> refresh_task_, wear_task_;
     WearAudience wear_audience_;
     StandDisplay stand_display_;
+    FrameDisplay frame_display_;
     std::uint64_t wear_tick_ = 0, wear_revision_ = 0;
     bool had_worn_ = false;
     std::map<PlacementKey, PendingChange> pending_;
     ChunkCache chunks_;
     AvatarCapture avatar_capture_;
+    ClassicArmHints classic_arms_;
     std::map<ActorUuid, AvatarRequest> avatar_rejoins_;
     std::mutex pack_mutex_;
     std::unordered_map<endstone::SocketAddress, Clock::time_point> head_mask_connections_;

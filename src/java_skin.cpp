@@ -98,6 +98,30 @@ bool missing(const HttpReply &reply)
     return reply.status == 204 || reply.status == 404;
 }
 
+void clearLegacyOpaqueHat(RgbaImage &image)
+{
+    if (image.width != 64 || image.height != 32) {
+        return;
+    }
+    const auto alpha = [&](std::size_t x, std::size_t y) -> char & {
+        return image.rgba[(y * 64 + x) * 4 + 3];
+    };
+    // Java's legacy transparency check treats an entirely opaque right half as an absent hat.
+    for (std::size_t y = 0; y < 32; ++y) {
+        for (std::size_t x = 32; x < 64; ++x) {
+            if (static_cast<unsigned char>(alpha(x, y)) < 128) {
+                return;
+            }
+        }
+    }
+    // Clear only the hat's UVs; the lower part of that half holds base arm texels.
+    for (std::size_t y = 0; y < 16; ++y) {
+        for (std::size_t x = 32; x < 64; ++x) {
+            alpha(x, y) = '\0';
+        }
+    }
+}
+
 }  // namespace
 
 std::optional<JavaKey> makeJavaKey(JavaSource source, std::string_view value)
@@ -118,7 +142,7 @@ std::optional<JavaKey> makeJavaKey(JavaSource source, std::string_view value)
     return JavaKey{source, std::move(name)};
 }
 
-std::optional<std::string> javaProfileTexture(std::string_view json)
+std::optional<JavaProfileSkin> javaProfileTexture(std::string_view json)
 {
     const auto profile = Json::parse(json, nullptr, false);
     const auto properties = profile.find("properties");
@@ -134,7 +158,11 @@ std::optional<std::string> javaProfileTexture(std::string_view json)
         if (textures != payload.end()) {
             const auto skin = textures->find("SKIN");
             if (skin != textures->end()) {
-                return parseTextureHash(stringField(*skin, "url"), false);
+                if (auto hash = parseTextureHash(stringField(*skin, "url"), false)) {
+                    const auto metadata = skin->find("metadata");
+                    const bool slim = metadata != skin->end() && stringField(*metadata, "model") == "slim";
+                    return JavaProfileSkin{std::move(*hash), slim};
+                }
             }
         }
         break;
@@ -142,13 +170,17 @@ std::optional<std::string> javaProfileTexture(std::string_view json)
     return std::nullopt;
 }
 
-std::optional<Texture> decodeJavaSkin(std::string_view png)
+std::optional<Texture> decodeJavaSkin(std::string_view png, bool slim)
 {
     if (png.size() > kPngLimit) {
         return std::nullopt;
     }
-    const auto image = decodePng(png, 64, 64, 32, 64);
-    return image ? captureTexture(image->rgba, image->width, image->height, 4) : std::nullopt;
+    auto image = decodePng(png, 64, 64, 32, 64);
+    if (!image) {
+        return std::nullopt;
+    }
+    clearLegacyOpaqueHat(*image);
+    return captureTexture(image->rgba, image->width, image->height, 4, slim);
 }
 
 JavaResult loadJavaSkin(const JavaKey &key, std::stop_token stop)
@@ -161,6 +193,7 @@ JavaResult loadJavaSkin(const JavaKey &key, std::stop_token stop)
     const Https http(stop);
     std::string name;
     auto hash = normalized->value;
+    bool slim = false;
     if (key.source == JavaSource::Player) {
         const auto lookup =
             http.get(L"api.minecraftservices.com",
@@ -187,7 +220,8 @@ JavaResult loadJavaSkin(const JavaKey &key, std::stop_token stop)
         if (!skin) {
             return JavaError::NoSkin;
         }
-        hash = std::move(*skin);
+        hash = std::move(skin->hash);
+        slim = skin->slim;
     }
 
     const auto image = http.get(L"textures.minecraft.net", L"/texture/" + wideAscii(hash), kPngLimit);
@@ -197,7 +231,7 @@ JavaResult loadJavaSkin(const JavaKey &key, std::stop_token stop)
     if (image.status != 200 || stop.stop_requested()) {
         return JavaError::Unavailable;
     }
-    auto skin = decodeJavaSkin(image.body);
+    auto skin = decodeJavaSkin(image.body, slim);
     return skin ? JavaResult{JavaSkin{std::move(name), std::move(*skin)}} : JavaError::InvalidTexture;
 }
 

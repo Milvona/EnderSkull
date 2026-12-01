@@ -1,9 +1,8 @@
 #include "stand_display.h"
 
-#include "appearance.h"
+#include "animated_skin.h"
 #include "stand_animation.h"
 #include "stand_fit.h"
-#include "store.h"
 
 #include <utility>
 
@@ -192,8 +191,7 @@ void StandDisplay::refreshAudience(const endstone::Player &player, Audience &aud
         }
         if (!entry.visual) {
             if (!spawned && !entry.missing_skin) {
-                const auto stored = store.loadPersona(entry.slot.key);
-                const auto skin = stored ? prepareAnimatedPersona(entry.slot.key, *stored) : std::nullopt;
+                const auto skin = loadAnimatedSkin(store, entry.slot.key);
                 if (!skin) {
                     entry.missing_skin = true;
                     continue;  // Leave the vanilla item visible on invalid or missing data.

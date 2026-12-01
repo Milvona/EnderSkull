@@ -25,7 +25,9 @@ class Store {
     [[nodiscard]] std::optional<std::string> saveModel(const HeadModel &model);
     [[nodiscard]] bool hasSkin(std::string_view key) const;
     [[nodiscard]] std::optional<std::string> loadSkin(std::string_view key) const;
+    [[nodiscard]] std::optional<ClassicSkin> loadClassicSkin(std::string_view key) const;
     [[nodiscard]] std::optional<std::string> loadPersona(std::string_view key) const;
+    [[nodiscard]] std::optional<std::string> loadAnimatedPersona(std::string_view key) const;
     [[nodiscard]] std::optional<HeadModel> loadModel(std::string_view key) const;
     void setHead(std::string_view dimension, BlockPos pos, const Head &head);
     void eraseHead(std::string_view dimension, BlockPos pos);
@@ -37,6 +39,7 @@ class Store {
         void operator()(sqlite3 *db) const noexcept;
     };
 
+    [[nodiscard]] std::optional<std::string> loadPersonaWire(std::string_view key) const;
     std::unique_ptr<sqlite3, CloseDatabase> db_;
 };
 

@@ -55,6 +55,7 @@ add_library(enderskull_core STATIC
     src/appearance.cpp
     src/bedrock_lookup.cpp
     src/bedrock_model.cpp
+    src/frame_wire.cpp
     src/head.cpp
     src/java_skin.cpp
     src/packets.cpp
@@ -69,7 +70,7 @@ target_link_libraries(enderskull_core PRIVATE
     enderskull_sqlite nlohmann_json::nlohmann_json bcrypt crypt32 ole32 windowscodecs winhttp
 )
 
-endstone_add_plugin(enderskull src/plugin.cpp src/stand_display.cpp)
+endstone_add_plugin(enderskull src/plugin.cpp src/frame_display.cpp src/stand_display.cpp)
 target_link_libraries(enderskull PRIVATE enderskull_core)
 
 foreach(target enderskull_core enderskull)
@@ -87,6 +88,13 @@ if(BUILD_TESTING)
     )
     foreach(case messages orientation texture packets store view chunks java java_queue bedrock_lookup bedrock_model avatar_wire avatar_capture head_mask placed_persona wear equipment)
         add_test(NAME enderskull.${case} COMMAND enderskull_tests ${case})
+    endforeach()
+    foreach(case frame_pose frame_wire)
+        add_executable(enderskull_${case}_tests tests/${case}.cpp)
+        target_link_libraries(enderskull_${case}_tests PRIVATE enderskull_core)
+        target_compile_options(enderskull_${case}_tests PRIVATE /W4 /utf-8)
+        target_compile_definitions(enderskull_${case}_tests PRIVATE _ITERATOR_DEBUG_LEVEL=0)
+        add_test(NAME enderskull.${case} COMMAND enderskull_${case}_tests)
     endforeach()
 endif()
 

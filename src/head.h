@@ -56,9 +56,16 @@ struct Head {
     bool operator==(const Head &) const = default;
 };
 
+struct ClassicSkin {
+    std::string rgba;
+    bool slim = false;
+};
+
 struct Texture {
     std::string key;
+    // Retained projection for DLLs that predate complete classic skins.
     std::string rgba;
+    std::optional<ClassicSkin> classic = std::nullopt;
 };
 
 [[nodiscard]] Facing headFacing(float player_yaw, int dx, int dz);
@@ -66,7 +73,10 @@ struct Texture {
 [[nodiscard]] Point personaPosition(BlockPos pos, Facing facing);
 [[nodiscard]] Point animatedPersonaPosition(BlockPos pos, Facing facing);
 [[nodiscard]] int textureWidth(std::size_t byte_count) noexcept;
-[[nodiscard]] std::optional<Texture> captureTexture(std::string_view rgba, int width, int height, int depth);
+[[nodiscard]] bool isClassicSkinKey(std::string_view key) noexcept;
+[[nodiscard]] std::string classicSkinKey(std::string_view rgba, bool slim);
+[[nodiscard]] std::optional<Texture> captureTexture(std::string_view rgba, int width, int height, int depth,
+                                                    bool slim = false);
 [[nodiscard]] std::string sha256(std::string_view bytes);
 [[nodiscard]] ActorUuid randomActorUuid();
 

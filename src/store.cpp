@@ -163,13 +163,26 @@ Store::Store(const std::filesystem::path &path)
         check(db, sqlite3_exec(db, "ALTER TABLE skins ADD COLUMN model_v1 BLOB", nullptr, nullptr, nullptr),
               "add offline Bedrock model column");
     }
+    if (!hasSkinColumn(db, "classic_v1")) {
+        check(db, sqlite3_exec(db, "ALTER TABLE skins ADD COLUMN classic_v1 BLOB", nullptr, nullptr, nullptr),
+              "add full classic skin column");
+    }
 }
 
 void Store::saveSkin(const Texture &texture)
 {
-    const Statement stmt(db_.get(), "INSERT OR IGNORE INTO skins (id, rgba) VALUES (?1, ?2)");
+    const Statement stmt(db_.get(), "INSERT OR IGNORE INTO skins (id, rgba, classic_v1) VALUES (?1, ?2, ?3)");
     stmt.bind(1, texture.key);
     stmt.bindBlob(2, texture.rgba);
+    if (const auto &classic = texture.classic) {
+        if (textureWidth(classic->rgba.size()) == 0 || classic->rgba.size() != texture.rgba.size() ||
+            texture.key != classicSkinKey(classic->rgba, classic->slim)) {
+            throw std::invalid_argument("Classic skin payload does not match the snapshot key");
+        }
+        std::string data(1, classic->slim ? '\x01' : '\0');
+        data.append(classic->rgba);
+        stmt.bindBlob(3, data);
+    }
     stmt.execute();
 }
 
@@ -225,8 +238,37 @@ std::optional<std::string> Store::loadSkin(std::string_view key) const
     return stmt.blob(0);
 }
 
-std::optional<std::string> Store::loadPersona(std::string_view key) const
+std::optional<ClassicSkin> Store::loadClassicSkin(std::string_view key) const
 {
+    if (!isClassicSkinKey(key)) {
+        return std::nullopt;
+    }
+    const Statement stmt(db_.get(),
+                         "SELECT classic_v1 FROM skins "
+                         "WHERE id=?1 AND typeof(classic_v1)='blob' AND length(classic_v1) IN (?2, ?3)");
+    stmt.bind(1, key);
+    stmt.bind(2, 1 + 64 * 64 * 4);
+    stmt.bind(3, 1 + 128 * 128 * 4);
+    if (!stmt.next()) {
+        return std::nullopt;
+    }
+    auto data = stmt.blob(0);
+    const bool slim = data.front() == '\x01';
+    if (!slim && data.front() != '\0') {
+        return std::nullopt;
+    }
+    data.erase(0, 1);
+    if (key != classicSkinKey(data, slim)) {
+        return std::nullopt;
+    }
+    return ClassicSkin{std::move(data), slim};
+}
+
+std::optional<std::string> Store::loadPersonaWire(std::string_view key) const
+{
+    if (!isPersonaKey(key)) {
+        return std::nullopt;
+    }
     const Statement stmt(db_.get(),
                          "SELECT persona_v1 FROM skins WHERE id=?1 AND length(persona_v1) BETWEEN 1 AND ?2");
     stmt.bind(1, key);
@@ -234,11 +276,23 @@ std::optional<std::string> Store::loadPersona(std::string_view key) const
     if (!stmt.next()) {
         return std::nullopt;
     }
-    auto wire = stmt.blob(0);
-    if (!validStoredPersona(key, wire)) {
+    return stmt.blob(0);
+}
+
+std::optional<std::string> Store::loadPersona(std::string_view key) const
+{
+    auto wire = loadPersonaWire(key);
+    if (!wire || !validStoredPersona(key, *wire)) {
         return std::nullopt;
     }
     return wire;
+}
+
+std::optional<std::string> Store::loadAnimatedPersona(std::string_view key) const
+{
+    const auto wire = loadPersonaWire(key);
+    // Preparing the no-pack skin also verifies the complete wire format and content key.
+    return wire ? prepareAnimatedPersona(key, *wire) : std::nullopt;
 }
 
 std::optional<HeadModel> Store::loadModel(std::string_view key) const

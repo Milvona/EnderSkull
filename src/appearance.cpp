@@ -16,6 +16,9 @@ constexpr std::size_t kMaxRequests = 8;
 constexpr std::uint32_t kPlayerListLimit = 1000;
 constexpr std::uint32_t kAnimationLimit = 32;
 constexpr std::uint32_t kPieceLimit = 128;
+constexpr std::size_t kMaxArmHints = 256;
+// The synthetic actor range starts at positive 2^61; ZigZag doubles those positive IDs.
+constexpr std::uint64_t kFirstSyntheticActorWire = std::uint64_t{1} << 62;
 
 class Reader {
   public:
@@ -73,9 +76,9 @@ class Reader {
         return value;
     }
 
-    void skipActorId()
+    std::uint64_t actorIdWire()
     {
-        (void)readVar(10, 0x01);
+        return readVar(10, 0x01);
     }
 
     std::string_view blob(std::size_t limit)
@@ -85,10 +88,11 @@ class Reader {
         return take(size);
     }
 
-    void image()
+    SkinImageView image()
     {
-        take(8);  // Little-endian width and height; the image bytes are length-prefixed.
-        blob(kMaxAppearance);
+        const auto width = littleU32();
+        const auto height = littleU32();
+        return {blob(kMaxAppearance), width, height};
     }
 
     ActorUuid uuid()
@@ -138,7 +142,7 @@ AppearanceView readSkin(Reader &in, const ActorUuid &source, bool stored = false
     const auto skin_id = in.blob(kLabelLimit);  // Asset ID, not the PlayerList account ID.
     const auto before_full = in.remaining();
     in.blob(kMaxAppearance);  // Resource patch
-    in.image();
+    const auto pixels = in.image();
     const auto animations = in.varUInt();
     in.require(animations <= kAnimationLimit);
     for (std::uint32_t i = 0; i < animations && in.valid(); ++i) {
@@ -181,7 +185,18 @@ AppearanceView readSkin(Reader &in, const ActorUuid &source, bool stored = false
         in.blob(16);           // TrustedSkinFlag (do not forward as trusted)
         in.blob(kLabelLimit);  // Profile hash (do not replay)
     }
-    return {source, skin_id, between_ids, full_id, tail, persona};
+    return {source, skin_id, between_ids, full_id, tail, persona, pixels};
+}
+
+bool classicImage(std::string_view rgba, std::uint32_t width, std::uint32_t height)
+{
+    // 64x32 skins are normalized from the legacy wide-only layout; they have no arm ambiguity.
+    return (width == 64 || width == 128) && width == height && rgba.size() == 4 * width * height;
+}
+
+bool internalSkinId(std::string_view id)
+{
+    return id.starts_with("enderskull:") || id.starts_with(kPersonaPrefix);
 }
 
 }  // namespace
@@ -212,12 +227,14 @@ std::optional<std::vector<AppearanceView>> readAppearances(protocol::PacketId id
             if (variant != 1) {
                 continue;
             }
-            in.skipActorId();
+            const auto actor = in.actorIdWire();
             for (unsigned field = 0; field < 4; ++field) {
                 in.blob(kLabelLimit);  // Name, XUID, PlayFab ID, platform online ID
             }
             in.take(4);  // Platform
-            entries.push_back(readSkin(in, source));
+            auto entry = readSkin(in, source);
+            entry.synthetic = (actor & 1) == 0 && actor >= kFirstSyntheticActorWire;
+            entries.push_back(entry);
             in.take(7);  // Teacher, host, subclient and player-list color
         }
     }
@@ -334,6 +351,52 @@ std::optional<std::string> prepareAnimatedPersona(std::string_view key, std::str
     return protocol::serializePersonaSkin(appearance, id);
 }
 
+void ClassicArmHints::observe(std::span<const AppearanceView> entries)
+{
+    for (const auto &entry : entries) {
+        if (entry.synthetic || entry.source == ActorUuid{} || internalSkinId(entry.skin_id) ||
+            internalSkinId(entry.full_id)) {
+            continue;
+        }
+        const auto &[rgba, width, height] = entry.image;
+        // v2225 SerializedSkin puts ArmSize immediately after FullID: Slim=0, Wide=1.
+        if (entry.persona || !classicImage(rgba, width, height) || entry.after_full_id.empty() ||
+            static_cast<std::uint8_t>(entry.after_full_id.front()) > 1) {
+            erase(entry.source);
+            continue;
+        }
+        const std::scoped_lock lock(mutex_);
+        if (hints_.size() < kMaxArmHints || hints_.contains(entry.source)) {
+            hints_.insert_or_assign(entry.source, Hint{sha256(rgba), entry.after_full_id.front() == '\0'});
+        }
+    }
+}
+
+std::optional<bool> ClassicArmHints::slim(const ActorUuid &source, std::string_view rgba, int width,
+                                          int height) const
+{
+    if (width < 0 || height < 0 ||
+        !classicImage(rgba, static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(height))) {
+        return std::nullopt;
+    }
+    const std::scoped_lock lock(mutex_);
+    const auto hint = hints_.find(source);
+    return (hint != hints_.end() && hint->second.digest == sha256(rgba)) ? std::optional(hint->second.slim)
+                                                                         : std::nullopt;
+}
+
+void ClassicArmHints::erase(const ActorUuid &source)
+{
+    const std::scoped_lock lock(mutex_);
+    hints_.erase(source);
+}
+
+void ClassicArmHints::clear()
+{
+    const std::scoped_lock lock(mutex_);
+    hints_.clear();
+}
+
 bool AvatarCapture::arm(const ActorUuid &viewer, const ActorUuid &source)
 {
     const std::scoped_lock lock(mutex_);
@@ -345,7 +408,7 @@ bool AvatarCapture::arm(const ActorUuid &viewer, const ActorUuid &source)
     return true;
 }
 
-void AvatarCapture::observe(protocol::PacketId id, std::string_view payload)
+void AvatarCapture::observe(std::span<const AppearanceView> entries)
 {
     if (!waiting_.load(std::memory_order_acquire)) {
         return;
@@ -354,11 +417,7 @@ void AvatarCapture::observe(protocol::PacketId id, std::string_view payload)
     if (!waiting_.load(std::memory_order_relaxed)) {
         return;
     }
-    const auto entries = readAppearances(id, payload);
-    if (!entries) {
-        return;  // Reject the entire packet; no partial capture on a malformed list.
-    }
-    for (const auto &entry : *entries) {
+    for (const auto &entry : entries) {
         std::shared_ptr<const AvatarAppearance> snapshot;
         for (auto &[viewer, request] : requests_) {
             if (request.source == entry.source && !request.result) {
@@ -402,6 +461,15 @@ void AvatarCapture::updateWaiting()
 {
     waiting_.store(std::ranges::any_of(requests_, [](const auto &entry) { return !entry.second.result; }),
                    std::memory_order_release);
+}
+
+void observeAppearancePacket(protocol::PacketId id, std::string_view payload, ClassicArmHints &hints,
+                             AvatarCapture &capture)
+{
+    if (const auto entries = readAppearances(id, payload); entries && !entries->empty()) {
+        hints.observe(*entries);
+        capture.observe(*entries);
+    }
 }
 
 }  // namespace enderskull

@@ -1,6 +1,8 @@
-#include "packets.h"
+#include "appearance.h"
+#include "classic_geometry.h"
 #include "stand_animation.h"
 #include "stand_fit.h"
+#include "wear.h"
 
 #include <bit>
 #include <cmath>
@@ -11,6 +13,7 @@
 #include <numbers>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 
 namespace {
 using namespace enderskull::standprobe;
@@ -285,10 +288,19 @@ void testOverlay()
               equipped[1].equipment->key == key && equipped[1].equipment->original == raw &&
               equipped[1].equipment->hidden_head == expected,
           "replay early helmet data, masking only the first descriptor and preserving other armor");
-    for (const auto &invalid :
-         {armor(runtime, SkinTag::String, false, true, key, -967),
-          armor(runtime, SkinTag::String, false, false, key),
-          armor(runtime, SkinTag::String, false, false, {}, -967), raw.substr(0, raw.size() - 1), expected}) {
+    const auto classic = std::string(64, 'b');
+    const auto flat = armor(runtime, SkinTag::String, false, false, classic, -967);
+    renderer.feed(MobArmorEquipment, flat);
+    const auto classic_events = renderer.take();
+    check(classic_events.size() == 1 && classic_events[0].equipment &&
+              classic_events[0].equipment->key == classic && classic_events[0].equipment->original == flat &&
+              classic_events[0].equipment->hidden_head == armor(runtime, SkinTag::Absent, true),
+          "valid classic head keys use the same recipient-only overlay");
+    for (const auto &invalid : {armor(runtime, SkinTag::String, false, true, key, -967),
+                                armor(runtime, SkinTag::String, false, false, key),
+                                armor(runtime, SkinTag::String, false, false, std::string(64, 'x'), -967),
+                                armor(runtime, SkinTag::String, false, false, "model-" + classic, -967),
+                                raw.substr(0, raw.size() - 1), expected}) {
         renderer.feed(MobArmorEquipment, invalid);
         const auto events = renderer.take();
         check(events.size() == 1 && !events[0].equipment,
@@ -301,6 +313,82 @@ void testOverlay()
     const auto removed = renderer.take();
     check(removed.size() == 1 && removed[0].kind == EventKind::Remove && !renderer.sample(runtime),
           "the visible lifetime ends on the real stand's unique ID");
+}
+
+void testClassicWire()
+{
+    using namespace enderskull;
+    namespace wire = protocol;
+    const auto key = std::string(64, 'b');
+    const auto version = wire::kSkinEngineVersion;
+    check(sha256(wire::kStockClassicGeometry) ==
+              "ca1bdc4b11c806f671028508d68d655677a426ef46fe333ceea7e0ab4e080d31",
+          "pinned Geyser stock geometry retains both complete unmodified player models");
+    check(!wire::serializeClassicSkin(key, "bad image", version) &&
+              !wire::serializeClassicSkin("not a texture key", std::string(64 * 64 * 4, '\0'), version),
+          "full classic serialization rejects malformed keys and image lengths");
+
+    for (const auto &[width, slim, patch] :
+         {std::tuple{64U, false, R"({"geometry":{"default":"geometry.humanoid.custom"}})"},
+          std::tuple{128U, true, R"({"geometry":{"default":"geometry.humanoid.customSlim"}})"}}) {
+        auto rgba = std::string(width * width * 4, '\0');
+        rgba[0] = 'h';
+        rgba[rgba.size() / 2] = 'b';  // Body pixels must survive; the old texture was a head projection.
+        rgba.back() = 'l';
+        const auto skin = wire::serializeClassicSkin(key, rgba, version, slim);
+        check(skin.has_value(), "serialize a full classic skin");
+
+        constexpr WearPose pose{{1, 2, 3}, -45.0F, 90.0F};
+        const auto packets = wire::spawnWornPersona({}, 5, pose, *skin, 0.001F);
+        const auto appearance = readAppearances(packets[0].id, packets[0].payload);
+        check(appearance && appearance->size() == 1 && packets[1].id == wire::PacketId::AddPlayer,
+              "preload full classic skin before adding the fake player");
+        const auto &view = appearance->front();
+        check(!view.persona && view.skin_id == "enderskull:classic:v3:" + key && view.full_id == view.skin_id,
+              "the stock classic renderer uses the dedicated, matching skin and full IDs");
+
+        Wire expected;
+        expected.data(patch);
+        expected.little(width, 4);
+        expected.little(width, 4);
+        expected.data(rgba);
+        expected.bytes.append(10, '\0');  // No animations or cape image.
+        expected.data(wire::kStockClassicGeometry);
+        expected.data("1.26.60");
+        expected.bytes.append(2, '\0');  // No animation data or cape ID.
+        check(view.before_full_id == expected.bytes && view.after_full_id.size() == 10 &&
+                  view.after_full_id[0] == (slim ? '\0' : '\x01') && view.after_full_id[7] == '\x01',
+              "classic player skin retains full RGBA and its complete vanilla arm model");
+        check(skin->ends_with(std::string_view{"\0\0\x01\x04"
+                                               "true\0",
+                                               9}),
+              "classic player skin overrides the fallback appearance, is trusted and has no Persona cape");
+
+        Wire transform;
+        transform.bytes.append(17, '\0');  // UUID and blank name.
+        transform.uvar(5);
+        transform.byte(0);  // Platform chat ID.
+        for (const auto component : {pose.origin.x, pose.origin.y, pose.origin.z}) {
+            transform.real(component);
+        }
+        transform.bytes.append(12, '\0');  // No velocity.
+        transform.real(pose.pitch);
+        transform.real(pose.yaw);
+        transform.real(pose.yaw);
+        Wire scale;
+        scale.meta(38, 3);
+        scale.real(0.001F);
+        check(packets[1].payload.starts_with(transform.bytes) &&
+                  packets[1].payload.find(scale.bytes, transform.bytes.size()) != std::string::npos,
+              "the shared actor spawn carries the requested pitch, yaw and scale");
+    }
+
+    const auto base = wire::animateSmallHead(5);
+    const auto cover = wire::animatePersonaHead(5);
+    check(base[0].id == wire::PacketId::AnimateEntity && base[1].id == wire::PacketId::AnimateEntity &&
+              base[0].payload == cover[0].payload && base[1].payload == cover[1].payload &&
+              cover[2].id == wire::PacketId::AnimateEntity && cover[2].payload != cover[1].payload,
+          "small heads share the normal animation timing and omit only the second widening track");
 }
 
 void testTrace()
@@ -633,6 +721,7 @@ int main(int argc, char **argv)
         }
         else if (mode == "overlay") {
             testOverlay();
+            testClassicWire();
         }
         else if (mode == "motion") {
             testMotionReference();

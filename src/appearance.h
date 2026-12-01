@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <vector>
 
 namespace enderskull {
@@ -15,6 +16,12 @@ inline constexpr std::string_view kUntrustedAvatarTail{"\0\0\x05"
                                                        9};
 inline constexpr std::size_t kMaxStoredPersona = 4 * 1024 * 1024 + 256;
 
+struct SkinImageView {
+    std::string_view rgba;
+    std::uint32_t width;
+    std::uint32_t height;
+};
+
 struct AppearanceView {
     ActorUuid source;
     std::string_view skin_id;
@@ -22,6 +29,8 @@ struct AppearanceView {
     std::string_view full_id;
     std::string_view after_full_id;
     bool persona;
+    SkinImageView image{};
+    bool synthetic = false;
 };
 
 struct AvatarAppearance {
@@ -41,10 +50,29 @@ struct AvatarAppearance {
 [[nodiscard]] bool validStoredPersona(std::string_view key, std::string_view wire);
 [[nodiscard]] std::optional<std::string> prepareAnimatedPersona(std::string_view key, std::string_view wire);
 
+// Endstone's public Skin API has pixels but no arm size. Match the wire hint only to those exact pixels.
+class ClassicArmHints {
+  public:
+    void observe(std::span<const AppearanceView> entries);
+    [[nodiscard]] std::optional<bool> slim(const ActorUuid &source, std::string_view rgba, int width,
+                                           int height) const;
+    void erase(const ActorUuid &source);
+    void clear();
+
+  private:
+    struct Hint {
+        std::string digest;
+        bool slim;
+    };
+
+    mutable std::mutex mutex_;
+    std::map<ActorUuid, Hint> hints_;
+};
+
 class AvatarCapture {
   public:
     [[nodiscard]] bool arm(const ActorUuid &viewer, const ActorUuid &source);
-    void observe(protocol::PacketId id, std::string_view payload);
+    void observe(std::span<const AppearanceView> entries);
     [[nodiscard]] std::shared_ptr<const AvatarAppearance> take(const ActorUuid &viewer);
     void cancel(const ActorUuid &viewer);
     void clear();
@@ -61,5 +89,9 @@ class AvatarCapture {
     std::mutex mutex_;
     std::map<ActorUuid, Request> requests_;
 };
+
+// Decode once; both observers consume packet-borrowed views synchronously.
+void observeAppearancePacket(protocol::PacketId id, std::string_view payload, ClassicArmHints &hints,
+                             AvatarCapture &capture);
 
 }  // namespace enderskull
