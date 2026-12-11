@@ -87,7 +87,7 @@ cmake --build --preset windows-release
 ctest --preset windows-release
 ```
 
-DLL 位于 `build/26.60/endstone_enderskull.dll`。正式插件的三个编译单元共享 Endstone 预编译头，缩短增量编译。已有构建目录可用 `cmake --build --preset windows-release --target enderskull` 只重建 DLL；需要单独的发包目录时，用 `windows-package` 替换前两条命令的 preset，跳过测试，产物位于 `build/26.60-windows-package/`。
+DLL 位于 `build/26.60/endstone_enderskull.dll`。正式插件的 Endstone 接入层共享预编译头，缩短增量编译。已有构建目录可用 `cmake --build --preset windows-release --target enderskull` 只重建 DLL；需要单独的发包目录时，用 `windows-package` 替换前两条命令的 preset，跳过测试，产物位于 `build/26.60-windows-package/`。
 
 ### Linux x86-64 / WSL
 
@@ -108,6 +108,8 @@ SQLite 在两端均静态链接，不需要单独安装 SQLite 库或使用 Pyth
 
 ## 开发文档
 
+- [开发与审查约定](AGENTS.md)
+- [格式、无 SDK 回归及性能基准](docs/performance.md)
 - [外观快照、显示机制与验证记录](docs/implementation.md)
 - [盔甲架诊断与校准](docs/armor-stand-lab.md)
 - [Persona 本人视角转头实验](docs/persona-look-lab.md)

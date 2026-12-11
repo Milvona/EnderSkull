@@ -29,6 +29,11 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_TLS_VERIFY ON)
 
+option(ENDERSKULL_BUILD_PLUGIN "Build the Endstone plugin" ON)
+option(ENDERSKULL_BUILD_LOOK_LAB "Build the isolated Persona head-rotation plugin" OFF)
+option(ENDERSKULL_BUILD_STAND_LAB "Build the isolated armor-stand calibration plugin" OFF)
+option(ENDERSKULL_BUILD_BENCHMARKS "Build SDK-independent Release microbenchmarks" OFF)
+
 include(FetchContent)
 
 # Endstone v0.11.15 (BDS 26.60) and its header dependency.
@@ -52,7 +57,10 @@ FetchContent_Declare(
     URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
     URL_HASH SHA256=42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa
 )
-FetchContent_MakeAvailable(endstone sqlite nlohmann_json)
+if(ENDERSKULL_BUILD_PLUGIN OR ENDERSKULL_BUILD_LOOK_LAB OR ENDERSKULL_BUILD_STAND_LAB)
+    FetchContent_MakeAvailable(endstone)
+endif()
+FetchContent_MakeAvailable(sqlite nlohmann_json)
 
 add_library(enderskull_sqlite STATIC "${sqlite_SOURCE_DIR}/sqlite3.c")
 target_include_directories(enderskull_sqlite SYSTEM PUBLIC "${sqlite_SOURCE_DIR}")
@@ -67,27 +75,29 @@ string(JSON PLACED_HEAD_MARKER GET "${HEAD_MASK_CONFIG}" placed_marker)
 configure_file(pack/head_mask_config.h.in generated/head_mask_config.h @ONLY)
 
 add_library(enderskull_core STATIC
-    src/appearance.cpp
-    src/bedrock_lookup.cpp
-    src/bedrock_model.cpp
-    src/frame_wire.cpp
-    src/head.cpp
-    src/java_skin.cpp
-    src/packets.cpp
-    src/remote_io.cpp
-    src/stand_motion.cpp
-    src/stand_probe.cpp
-    src/store.cpp
+    src/appearance/Appearance.cpp
+    src/appearance/BedrockModel.cpp
+    src/display/AnimatedSkins.cpp
+    src/display/StandMotion.cpp
+    src/lookup/BedrockLookup.cpp
+    src/lookup/JavaSkin.cpp
+    src/platform/Crypto.cpp
+    src/platform/RemoteIo.cpp
+    src/protocol/FrameWire.cpp
+    src/protocol/Packets.cpp
+    src/protocol/StandTrace.cpp
+    src/storage/Store.cpp
+    src/world/Head.cpp
 )
 target_include_directories(enderskull_core PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(enderskull_core PRIVATE enderskull_sqlite nlohmann_json::nlohmann_json)
 if(WIN32)
-    target_sources(enderskull_core PRIVATE src/remote_io_windows.cpp)
+    target_sources(enderskull_core PRIVATE src/platform/RemoteIoWindows.cpp)
     target_compile_definitions(enderskull_core PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN
                                PUBLIC _ITERATOR_DEBUG_LEVEL=0)
     target_link_libraries(enderskull_core PRIVATE bcrypt ole32 windowscodecs winhttp)
 else()
-    target_sources(enderskull_core PRIVATE src/remote_io_linux.cpp)
+    target_sources(enderskull_core PRIVATE src/platform/RemoteIoLinux.cpp)
     # Match Endstone's C++ ABI in both the plugin and its static core/test dependencies.
     # libc++ 18 still gates std::jthread and std::stop_token behind its experimental flag.
     target_compile_options(enderskull_core PUBLIC -stdlib=libc++ -fexperimental-library)
@@ -103,48 +113,53 @@ function(enderskull_warnings target)
     endif()
 endfunction()
 
-endstone_add_plugin(enderskull src/plugin.cpp src/frame_display.cpp src/stand_display.cpp)
-target_link_libraries(enderskull PRIVATE enderskull_core)
 enderskull_warnings(enderskull_core)
-enderskull_warnings(enderskull)
-if(WIN32)
-    option(ENDERSKULL_WINDOWS_PCH "Share Endstone's headers across the plugin's Clang-CL compilation units" ON)
-    if(ENDERSKULL_WINDOWS_PCH)
-        target_precompile_headers(enderskull PRIVATE <endstone/endstone.hpp>)
+if(ENDERSKULL_BUILD_PLUGIN)
+    endstone_add_plugin(enderskull
+        src/server/Avatar.cpp
+        src/server/Commands.cpp
+        src/server/FrameDisplay.cpp
+        src/server/PlacedDisplay.cpp
+        src/server/Plugin.cpp
+        src/server/SceneBlocks.cpp
+        src/server/ServerAccess.cpp
+        src/server/StandDisplay.cpp
+        src/server/WearAudience.cpp
+        src/server/WearDisplay.cpp
+    )
+    target_link_libraries(enderskull PRIVATE enderskull_core)
+    enderskull_warnings(enderskull)
+    if(WIN32)
+        option(ENDERSKULL_WINDOWS_PCH "Share Endstone's headers across the plugin's Clang-CL compilation units" ON)
+        if(ENDERSKULL_WINDOWS_PCH)
+            target_precompile_headers(enderskull PRIVATE <endstone/endstone.hpp>)
+        endif()
     endif()
 endif()
 
+function(enderskull_core_executable target source)
+    add_executable(${target} ${source})
+    target_link_libraries(${target} PRIVATE enderskull_core)
+    enderskull_warnings(${target})
+endfunction()
+
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(enderskull_tests tests/main.cpp)
-    target_link_libraries(enderskull_tests PRIVATE enderskull_core enderskull_sqlite nlohmann_json::nlohmann_json)
-    enderskull_warnings(enderskull_tests)
+    enderskull_core_executable(enderskull_tests tests/Tests.cpp)
+    target_link_libraries(enderskull_tests PRIVATE enderskull_sqlite nlohmann_json::nlohmann_json)
     target_compile_definitions(enderskull_tests PRIVATE
         ENDERSKULL_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
     )
     foreach(case messages orientation texture packets store view chunks java java_queue remote_io bedrock_lookup bedrock_model avatar_wire avatar_capture head_mask placed_persona wear equipment)
         add_test(NAME enderskull.${case} COMMAND enderskull_tests ${case})
     endforeach()
-    foreach(case frame_pose frame_wire)
-        add_executable(enderskull_${case}_tests tests/${case}.cpp)
-        target_link_libraries(enderskull_${case}_tests PRIVATE enderskull_core)
-        enderskull_warnings(enderskull_${case}_tests)
-        add_test(NAME enderskull.${case} COMMAND enderskull_${case}_tests)
-    endforeach()
-endif()
 
-option(ENDERSKULL_BUILD_LOOK_LAB "Build the isolated Persona head-rotation plugin" OFF)
-if(ENDERSKULL_BUILD_LOOK_LAB)
-    endstone_add_plugin(enderskull_look_lab tools/look_lab.cpp)
-    target_link_libraries(enderskull_look_lab PRIVATE enderskull_core)
-    enderskull_warnings(enderskull_look_lab)
-endif()
+    enderskull_core_executable(enderskull_frame_pose_tests tests/FramePoseTests.cpp)
+    enderskull_core_executable(enderskull_frame_wire_tests tests/FrameWireTests.cpp)
+    add_test(NAME enderskull.frame_pose COMMAND enderskull_frame_pose_tests)
+    add_test(NAME enderskull.frame_wire COMMAND enderskull_frame_wire_tests)
 
-option(ENDERSKULL_BUILD_STAND_LAB "Build the isolated armor-stand calibration plugin" OFF)
-if(BUILD_TESTING)
-    add_executable(enderskull_stand_tests tests/stand_probe.cpp)
-    target_link_libraries(enderskull_stand_tests PRIVATE enderskull_core)
-    enderskull_warnings(enderskull_stand_tests)
+    enderskull_core_executable(enderskull_stand_tests tests/StandTests.cpp)
     add_test(NAME enderskull.stand_wire COMMAND enderskull_stand_tests wire)
     add_test(NAME enderskull.stand_lifecycle COMMAND enderskull_stand_tests lifecycle)
     add_test(NAME enderskull.stand_overlay COMMAND enderskull_stand_tests overlay)
@@ -152,9 +167,27 @@ if(BUILD_TESTING)
     add_test(NAME enderskull.stand_calibration COMMAND enderskull_stand_tests fit)
     add_test(NAME enderskull.stand_2225_golden COMMAND enderskull_stand_tests golden
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+
+    enderskull_core_executable(enderskull_world_tests tests/WorldTests.cpp)
+    foreach(case block_round head_batch animated_cache cleanup)
+        add_test(NAME enderskull.${case} COMMAND enderskull_world_tests ${case})
+    endforeach()
+endif()
+
+if(ENDERSKULL_BUILD_BENCHMARKS)
+    if(NOT CMAKE_BUILD_TYPE STREQUAL "Release")
+        message(FATAL_ERROR "Run EnderSkull microbenchmarks in Release.")
+    endif()
+    enderskull_core_executable(enderskull_bench tests/Benchmarks.cpp)
+endif()
+
+if(ENDERSKULL_BUILD_LOOK_LAB)
+    endstone_add_plugin(enderskull_look_lab tools/LookLab.cpp)
+    target_link_libraries(enderskull_look_lab PRIVATE enderskull_core)
+    enderskull_warnings(enderskull_look_lab)
 endif()
 if(ENDERSKULL_BUILD_STAND_LAB)
-    endstone_add_plugin(enderskull_stand_lab tools/stand_lab.cpp)
+    endstone_add_plugin(enderskull_stand_lab tools/StandLab.cpp)
     target_link_libraries(enderskull_stand_lab PRIVATE enderskull_core)
     enderskull_warnings(enderskull_stand_lab)
 endif()

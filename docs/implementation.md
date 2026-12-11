@@ -13,6 +13,8 @@ Java 皮肤先按用户名查 UUID，再读取会话资料的 `textures` 属性�
 
 插件在 `BlockPlaceEvent` 的 Monitor 阶段读取主手 NBT、候选位置及朝向。随后在主线程刷新时检查真实方块，再写入或删除放置记录。区块卸载会释放缓存和可见性状态。每位观察者最多渲染 24 格内最近的 16 个已放置头颅。世界端时序参考 [SkinHelper 的头颅实现](https://github.com/Milvona/SkinHelper/blob/main/src/skull/GeyserCustomSkull.cpp)。
 
+同一刷新周期确认的放置与移除合用一个 SQLite 事务，提交后按维度和区块各失效一次。事务失败不发布新缓存；已排队的修改留到下一轮重新确认。未加载的区块不能作为拆除证据。多人刷新时，同一轮按维度和坐标复用值快照，离开作用域后不再使用该轮结果。
+
 生成外观时先用 `PlayerList ADD` 预载，再用 `AddPlayer` 隐藏生成，延迟后显形。清理时先移除实体，再移除列表条目。协议 2225 的放置实体从方块原点定位，无需叠加移动包的眼高补偿。[Mojang 协议定义](https://github.com/Mojang/bedrock-protocol-docs/tree/v1.26.60/json)
 
 Persona 预览与放置默认以同一套独立皮肤 ID 缓存外观。头部预览用 `MarkVariant` 触发资源包的 `part_visibility` 来隐藏身体，披风由动画隐藏，非标准骨骼名的头饰可能显示不完整。带遮罩包的 Persona 放置沿用此路径，其他客户端用原版动画显示。用于匹配资源包的 ID、版本与标记由 [pack/head-mask.json](../pack/head-mask.json) 提供。参考 [Mojang 渲染控制器](https://learn.microsoft.com/en-us/minecraft/creator/reference/content/visualreference/render_controller.v1.8.0?view=minecraft-bedrock-stable) 和 [Geyser SkullSkinManager](https://github.com/GeyserMC/Geyser/blob/1db6e739cbd958285ab96d0f35782de767c2612e/core/src/main/java/org/geysermc/geyser/skin/SkullSkinManager.java)。
@@ -23,7 +25,9 @@ Persona 预览与放置默认以同一套独立皮肤 ID 缓存外观。头部�
 
 盔甲架头部跟随原版 13 个姿势、移动及受击晃动。旧版裁剪皮肤、缺失快照、非直立或非标准比例盔甲架使用原版显示。[盔甲架诊断与校准](armor-stand-lab.md)
 
-展示框从 26.60 方块实体更新和区块快照读取真实物品与旋转状态。头颅覆盖普通和发光框的六个安装面及八档旋转。假实体固定在框中央，原版龙头动画用一个绝对方向标记同时更新角度和枢轴补偿。客户端仅在假头准备好后隐藏原物品外观，展示框存档仍由原版处理。[Mojang 区块快照格式](https://github.com/Mojang/bedrock-protocol-docs/blob/main/additional_docs/SubChunk%20Request%20System%20v1.18.10.md)
+展示框从 26.60 方块实体更新和区块快照读取每名观察者收到的物品与旋转状态；Endstone 的公开 API 用于验证原位方块类型和安装面，不能读取框内物品本身。头颅覆盖普通和发光框的六个安装面及八档旋转。假实体固定在框中央，原版龙头动画用一个绝对方向标记同时更新角度和枢轴补偿。只有假头准备好且框型、安装面有效时才隐藏原物品外观；展示框存档仍由原版处理。[Mojang 区块快照格式](https://github.com/Mojang/bedrock-protocol-docs/blob/main/additional_docs/SubChunk%20Request%20System%20v1.18.10.md)
+
+穿戴、盔甲架和展示框在同一调度轮共享经验证的动画皮肤数据，不合并各观察者的协议包。恢复原版物品和移除假实体是独立的清理步骤。性能对照见[基准说明](performance.md)。
 
 ## 已有实机记录
 
