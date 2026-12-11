@@ -1,0 +1,62 @@
+name: Native builds
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            artifact: enderskull-windows-x64
+            plugin: build/26.60/endstone_enderskull.dll
+          - os: ubuntu-24.04
+            artifact: enderskull-linux-x86_64
+            plugin: build/26.60-linux/endstone_enderskull.so
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and test Windows
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          pushd "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer" || exit /b 1
+          for /f "delims=" %%I in ('vswhere.exe -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath') do set "VSROOT=%%I"
+          popd
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          if exist "%VSROOT%\VC\Tools\Llvm\x64\bin\clang-cl.exe" set "PATH=%VSROOT%\VC\Tools\Llvm\x64\bin;%PATH%"
+          cmake --preset windows-release || exit /b 1
+          cmake --build --preset windows-release --parallel 4 || exit /b 1
+          ctest --preset windows-release
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 libc++-18-dev libc++abi-18-dev \
+            cmake ninja-build libcurl4-openssl-dev libssl-dev libpng-dev
+
+      - name: Build and test Linux
+        if: runner.os == 'Linux'
+        run: |
+          cmake --preset linux-release
+          cmake --build --preset linux-release --parallel 4
+          ctest --preset linux-release
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.plugin }}
+          if-no-files-found: error

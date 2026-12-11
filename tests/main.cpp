@@ -5,6 +5,7 @@
 #include "java_worker.h"
 #include "messages.h"
 #include "packets.h"
+#include "remote_io.h"
 #include "wear.h"
 
 #include <algorithm>
@@ -96,6 +97,8 @@ void testOrientation()
 
 void testTexture()
 {
+    require(enderskull::sha256({}) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "SHA-256 empty input is stable across platforms");
     struct Fixture {
         int width;
         int height;
@@ -302,11 +305,17 @@ void testJava()
                 "cmUvMDEyMzQ1Njc4OUFCQ0RFRjAxMjM0NTY3ODlBQkNERUYifX19"));
     require(wide_profile && wide_profile->hash == kFixtureHash && !wide_profile->slim,
             "lookup textures by property name and decode Base64");
-    const auto slim_profile = enderskull::javaProfileTexture(profile(
+    constexpr std::string_view slim_value =
         "eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHA6Ly90ZXh0dXJlcy5taW5lY3JhZnQubmV0L3RleHR1"
-        "cmUvMDEyMzQ1Njc4OUFCQ0RFRjAxMjM0NTY3ODlBQkNERUYiLCJtZXRhZGF0YSI6eyJtb2RlbCI6InNsaW0ifX19fQ=="));
+        "cmUvMDEyMzQ1Njc4OUFCQ0RFRjAxMjM0NTY3ODlBQkNERUYiLCJtZXRhZGF0YSI6eyJtb2RlbCI6InNsaW0ifX19fQ==";
+    const auto slim_profile = enderskull::javaProfileTexture(profile(slim_value));
     require(slim_profile && slim_profile->hash == kFixtureHash && slim_profile->slim,
             "Mojang profile declares the stock slim model");
+    auto noncanonical = std::string(slim_value);
+    noncanonical[noncanonical.size() - 3] = 'R';
+    require(!enderskull::javaProfileTexture(profile(noncanonical)) &&
+                !enderskull::javaProfileTexture(profile(std::string(slim_value) + "AAAA")),
+            "reject nonzero padding bits or data after the final Base64 quartet");
     require(!enderskull::javaProfileTexture(
                 profile("eyJ0ZXh0dXJlcyI6eyJTS0lOIjp7InVybCI6Imh0dHBzOi8vZXhhbXBsZS5pbnZhbGlkL3RleHR1cmUvMDEy"
                         "MzQ1Njc4OUFCQ0RFRjAxMjM0NTY3ODlBQkNERUYifX19")) &&
@@ -354,16 +363,77 @@ void testJava()
             "fully opaque legacy right half clears only hat alpha, including alpha 128");
 }
 
+void testRemoteIo()
+{
+    using namespace enderskull;
+    // 1-bit indexed PNG with gAMA=1.0 and per-entry alpha 0 and 128.
+    constexpr std::string_view indexed("\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x01"
+                                       "\x01\x03\0\0\0\xce\xec\xed\xc9\0\0\0\x04gAMA"
+                                       "\0\x01\x86\xa0\x31\xe8\x96\x5f\0\0\0\x06PLTE"
+                                       "\x51\x79\x82\x40\x10\x80\x06\xc7\x82\x22\0\0\0\x02tRNS"
+                                       "\0\x80\x9b\x2b\x4e\x18\0\0\0\x0aIDAT"
+                                       "\x78\x9c\x63\x70\0\0\0\x42\0\x41\x29\x37\xf4\xef"
+                                       "\0\0\0\0IEND\xae\x42\x60\x82",
+                                       115);
+    const auto image = decodePng(indexed, 2);
+    require(image && image->width == 2 && image->height == 1 &&
+                image->rgba == std::string_view("\x51\x79\x82\0\x40\x10\x80\x80", 8),
+            "preserve stored palette samples without applying gamma or premultiplying alpha");
+    require(!decodePng(indexed, 1) && !decodePng(indexed, 2, 2, 2, 2) && !decodePng(indexed.substr(0, 80), 2),
+            "reject oversized dimensions, wrong shape and truncated PNG data");
+
+    constexpr std::string_view rgba16("\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01"
+                                      "\x10\x06\0\0\0\x4f\x85\x18\xca\0\0\0\x11IDAT"
+                                      "\x78\x9c\x63\x60\xf8\xff\x9f\x41\xc8\xa4\xa1\x01\0"
+                                      "\x0f\x60\x03\x45\x46\xd2\x13\x4b\0\0\0\0IEND\xae\x42\x60\x82",
+                                      74);
+    const auto deep = decodePng(rgba16, 1);
+    require(deep && deep->rgba == std::string_view("\0\xff\x12\x80", 4),
+            "16-bit RGBA reduces to the same four texture bytes");
+
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    const Https stopped(cancelled.get_token());
+    const Https expired({}, std::chrono::seconds(0));
+    require(stopped.get("example.invalid", "/", 1).status == 0 &&
+                expired.get("example.invalid", "/", 1).status == 0,
+            "cancellation and an expired budget return without a request");
+}
+
 void testBedrockLookup()
 {
     using namespace enderskull;
     const auto key = bedrockGamertag("玩家 Name#42");
     require(key == "玩家 name#42" && encodeGamertag(*key) == "%E7%8E%A9%E5%AE%B6%20name%2342",
             "keep the complete tag and escape UTF-8 as one URL segment");
-    for (auto invalid : {"", " ", " Xbox", "Xbox ", "/path", "x%20y", "a\nb", "x#", "#42", "abc#wrong",
-                         "a#42#1", "x\xC0\xAF", "§4red"}) {
+    for (auto invalid : {"",
+                         " ",
+                         " Xbox",
+                         "Xbox ",
+                         "/path",
+                         "x%20y",
+                         "a\nb",
+                         "x#",
+                         "#42",
+                         "abc#wrong",
+                         "a#42#1",
+                         "x\xC0\xAF",
+                         "x\xED\xA0\x80",
+                         "x\xF4\x90\x80\x80",
+                         "x\xE2\x82",
+                         "x\xF0\x28\x8C\xBC",
+                         "x\x80",
+                         "x\xC2\x85",
+                         "x\xE2\x80\xA8",
+                         "§4red"}) {
         require(!bedrockGamertag(invalid), "reject invalid gamertag");
     }
+    std::string astral;
+    for (int i = 0; i < 24; ++i) {
+        astral += "\xf0\x9f\x8c\x9f";
+    }
+    require(bedrockGamertag(astral) == astral && !bedrockGamertag(astral + "A"),
+            "count Unicode scalars, not UTF-8 bytes or UTF-16 units");
     constexpr std::string_view exact = "9007199254740993";
     require(std::get<std::string>(readXuid(200, R"({"xuid":9007199254740993})")) == exact,
             "do not round XUIDs through floating point");
@@ -1381,6 +1451,7 @@ int main(int argc, char **argv)
         {"equipment", testEquipment},
         {"chunks", testChunks},
         {"java", testJava},
+        {"remote_io", testRemoteIo},
         {"bedrock_lookup", testBedrockLookup},
         {"bedrock_model", testBedrockModel},
         {"java_queue", testJavaQueue},

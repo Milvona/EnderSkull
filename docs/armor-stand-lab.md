@@ -1,6 +1,6 @@
 # 盔甲架穿戴：协议诊断与模型校准
 
-适用于 **Windows x64 / Endstone 0.11.15 / Bedrock 1.26.60（2225）**，默认不构建，也不会自动捕获。`standqa start` 仅观察一台测试客户端的出站包；只有指定架子并执行 `standqa fit` 才会给该客户端生成临时假头。不会修改或取消原版装备包，不读取或修改 SQLite，不需要资源包。正式的 `/sk`、玩家穿戴和放置逻辑不受影响。
+适用于 **Endstone 0.11.15 / Bedrock 1.26.60（2225）**，默认不构建，也不会自动捕获。`standqa start` 仅观察一台测试客户端的出站包；只有指定架子并执行 `standqa fit` 才会给该客户端生成临时假头。不会修改或取消原版装备包，不读取或修改 SQLite，不需要资源包。正式的 `/sk`、玩家穿戴和放置逻辑不受影响。
 
 ## 构建
 
@@ -10,7 +10,7 @@ cmake --build --preset windows-release
 ctest --preset windows-release
 ```
 
-仅在本地测试服安装额外的 `build/26.60/endstone_enderskull_stand_lab.dll`。保留原来的 EnderSkull DLL 用于发放测试头颅。诊断指令**只接受服务端控制台**：
+Linux 将以上 preset 换为 `linux-release`。仅在本地测试服安装对应产物 `build/26.60/endstone_enderskull_stand_lab.dll` 或 `build/26.60-linux/endstone_enderskull_stand_lab.so`。保留原来的 EnderSkull 插件用于发放测试头颅。诊断指令**只接受服务端控制台**：
 
 | 指令 | 用途 |
 | --- | --- |

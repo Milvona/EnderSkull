@@ -2,12 +2,12 @@
 
 EnderSkull 是一个 Endstone 插件，可把 Bedrock 皮肤、Java 皮肤和 Persona 外观做成可放置的玩家头颅。完整皮肤的普通头颅和 Persona 头颅还可以戴在头盔槽、装备到盔甲架或放进物品展示框。
 
-**运行环境** · Windows x64 · Endstone 0.11.15 · Bedrock 1.26.60.6（协议 2225）
+**运行环境** · Windows x64 或 Linux x86-64 · Endstone 0.11.15 · Bedrock 1.26.60.6（协议 2225）
 
 ## 安装
 
-1. 按下文构建 `endstone_enderskull.dll`。
-2. 停服，将 DLL 放入服务端的 `plugins` 目录，然后启动服务器。插件把头颅数据保存在 `plugins/enderskull/skulls.sqlite3`，升级时保留该文件。
+1. 按下文构建 Windows 的 `endstone_enderskull.dll` 或 Linux 的 `endstone_enderskull.so`。WSL 构建的 `.so` 只用于 Linux 版 Endstone。
+2. 停服，将对应平台的插件放入服务端的 `plugins` 目录，然后启动服务器。插件把头颅数据保存在 `plugins/enderskull/skulls.sqlite3`，升级时保留该文件。两端使用同一存档格式。
 3. OP 进服后输入 `/sk` 获取自己的头颅，或输入 `/sk help` 查看用法。
 
 普通头颅、Persona 发放和全身预览可以直接使用。Persona **头部预览**需要额外安装 [Head Mask 资源包](#head-mask-资源包)。
@@ -55,17 +55,19 @@ EnderSkull 是一个 Endstone 插件，可把 Bedrock 皮肤、Java 皮肤和 Pe
 
 ### 离线 Bedrock 查询
 
-默认只查本服在线玩家。插件首次启动后，在服务端根目录执行以下 PowerShell 命令并重启。
+默认只查本服在线玩家。插件首次启动后，在服务端根目录创建启用文件并重启。Windows：
 
 ```powershell
 New-Item -ItemType File -Path .\plugins\enderskull\bedrock-offline.enabled -Force
 ```
 
+Linux：`touch plugins/enderskull/bedrock-offline.enabled`。
+
 在线同名玩家优先。查询离线玩家时使用完整 Xbox 昵称，包括 `#编号`。插件将昵称发给 Geyser 接口查 XUID，再从微软 Minecraft Persona 服务获取公开模型。公开模型可能与玩家当前外观不同，查不到可用模型时命令会提示失败。删除启用文件并重启即可关闭查询。[Geyser XUID 查询接口](https://geysermc.org/wiki/api/api.geysermc.org/global-api-web-api-xbox-controller-get-xuid-v-2/)
 
 ### Head Mask 资源包
 
-在 PowerShell 7 中运行以下命令生成与 DLL 配套的资源包。
+在 PowerShell 7 中运行以下命令生成与插件配套的资源包。
 
 ```powershell
 ./pack/build-head-mask.ps1
@@ -75,6 +77,8 @@ New-Item -ItemType File -Path .\plugins\enderskull\bedrock-offline.enabled -Forc
 
 ## 从源码构建
 
+### Windows x64
+
 使用 Windows x64 开发者终端，准备 MSVC 工具链、Windows SDK、CMake 3.29+、Ninja 和 LLVM（`clang-cl` / `lld-link`）。
 
 ```powershell
@@ -83,7 +87,24 @@ cmake --build --preset windows-release
 ctest --preset windows-release
 ```
 
-DLL 位于 `build/26.60/endstone_enderskull.dll`。SQLite 随 DLL 静态链接。
+DLL 位于 `build/26.60/endstone_enderskull.dll`。正式插件的三个编译单元共享 Endstone 预编译头，缩短增量编译。已有构建目录可用 `cmake --build --preset windows-release --target enderskull` 只重建 DLL；需要单独的发包目录时，用 `windows-package` 替换前两条命令的 preset，跳过测试，产物位于 `build/26.60-windows-package/`。
+
+### Linux x86-64 / WSL
+
+以 Ubuntu 24.04 为基线，使用 CMake 3.28+ 和 [Endstone 要求的 Clang / libc++](https://endstone.dev/stable/tutorials/create-your-first-plugin/#prerequisites)。在 WSL 中建议把源码和构建目录放在 Linux 文件系统（如 `~/src/`），而非 `/mnt/d/`。
+
+```bash
+sudo apt install cmake ninja-build clang-18 libc++-18-dev libc++abi-18-dev \
+    libcurl4-openssl-dev libpng-dev libssl-dev ca-certificates
+cmake --preset linux-release
+cmake --build --preset linux-release
+ctest --preset linux-release
+```
+
+产物位于 `build/26.60-linux/endstone_enderskull.so`。Ubuntu 24.04 运行时需要 `libcurl4t64`、`libpng16-16t64`、`libssl3t64` 和 `ca-certificates`。在其他发行版部署前用 `ldd` 检查依赖；不要把 Ubuntu 24.04 的产物当作旧 glibc 通用包。
+
+SQLite 在两端均静态链接，不需要单独安装 SQLite 库或使用 Python 版插件。
+仓库的 [双平台构建工作流](.github/workflows/build.yml) 会为 Windows 和 Linux 分别运行测试、上传对应产物。
 
 ## 开发文档
 

@@ -4,7 +4,7 @@
 
 ## 编译与运行
 
-目标为 Windows x64、Endstone 0.11.15 和 Bedrock 1.26.60（协议 2225）。使用根目录所述的工具链：
+目标为 Endstone 0.11.15 和 Bedrock 1.26.60（协议 2225）。使用根目录所述的 Windows 或 Linux 工具链：
 
 ```powershell
 cmake --preset windows-release -DENDERSKULL_BUILD_LOOK_LAB=ON
@@ -12,7 +12,7 @@ cmake --build --preset windows-release
 ctest --preset windows-release
 ```
 
-仅将 `build/26.60/endstone_enderskull_look_lab.dll` 放到本地测试服的 `plugins`。用唯一一台原版 26.60 客户端，选好 Persona 后再连接；不安装额外资源包。以下命令仅接受服务端控制台执行：
+Linux 将以上 preset 换为 `linux-release`。仅把对应产物 `build/26.60/endstone_enderskull_look_lab.dll` 或 `build/26.60-linux/endstone_enderskull_look_lab.so` 放到本地测试服的 `plugins`。用唯一一台原版 26.60 客户端，选好 Persona 后再连接；不安装额外资源包。以下命令仅接受服务端控制台执行：
 
 | 命令 | 用途 |
 | --- | --- |

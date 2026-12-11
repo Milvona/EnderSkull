@@ -2,14 +2,38 @@
   "version": 6,
   "configurePresets": [
     {
+      "name": "release-base",
+      "hidden": true,
+      "generator": "Ninja",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
       "name": "windows-release",
       "displayName": "Windows x64 Release (clang-cl)",
-      "generator": "Ninja",
+      "inherits": "release-base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
       "binaryDir": "${sourceDir}/build/26.60",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_C_COMPILER": "clang-cl",
         "CMAKE_CXX_COMPILER": "clang-cl"
+      }
+    },
+    {
+      "name": "windows-package",
+      "displayName": "Windows x64 plugin only",
+      "inherits": "windows-release",
+      "binaryDir": "${sourceDir}/build/26.60-windows-package",
+      "cacheVariables": { "BUILD_TESTING": false }
+    },
+    {
+      "name": "linux-release",
+      "displayName": "Linux x86-64 Release (Clang 18 / libc++)",
+      "inherits": "release-base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "binaryDir": "${sourceDir}/build/26.60-linux",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang-18",
+        "CMAKE_CXX_COMPILER": "clang++-18"
       }
     }
   ],
@@ -17,12 +41,25 @@
     {
       "name": "windows-release",
       "configurePreset": "windows-release"
+    },
+    {
+      "name": "windows-package",
+      "configurePreset": "windows-package"
+    },
+    {
+      "name": "linux-release",
+      "configurePreset": "linux-release"
     }
   ],
   "testPresets": [
     {
       "name": "windows-release",
       "configurePreset": "windows-release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "linux-release",
+      "configurePreset": "linux-release",
       "output": { "outputOnFailure": true }
     }
   ]

@@ -13,6 +13,7 @@
 /allowlist.json
 /permissions.json
 *.dll
+*.so
 *.exe
 *.lib
 *.obj

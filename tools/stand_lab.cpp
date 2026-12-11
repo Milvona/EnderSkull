@@ -10,11 +10,13 @@
 #include <chrono>
 #include <endstone/endstone.hpp>
 #include <format>
+#include <locale>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <sstream>
+#include <type_traits>
 #include <utility>
 
 namespace enderskull::standprobe {
@@ -27,8 +29,18 @@ constexpr std::string_view kHeadController = "esk_stand_axes";
 template <typename T> std::optional<T> number(std::string_view text)
 {
     T result{};
-    const auto [end, err] = std::from_chars(text.data(), text.data() + text.size(), result);
-    return err == std::errc{} && end == text.data() + text.size() ? std::optional(result) : std::nullopt;
+    if constexpr (std::is_floating_point_v<T>) {
+        // libc++ 18 has only integer from_chars; parsing remains independent of the server locale.
+        std::istringstream input{std::string(text)};
+        input.imbue(std::locale::classic());
+        return !text.starts_with('+') && (input >> std::noskipws >> result) && input.eof()
+                   ? std::optional(result)
+                   : std::nullopt;
+    }
+    else {
+        const auto [end, err] = std::from_chars(text.data(), text.data() + text.size(), result);
+        return err == std::errc{} && end == text.data() + text.size() ? std::optional(result) : std::nullopt;
+    }
 }
 
 ActorUuid playerUuid(const endstone::Player &player)

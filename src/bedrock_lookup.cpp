@@ -2,7 +2,7 @@
 
 #include "remote_io.h"
 
-#include <Windows.h>
+#include <bit>
 #include <charconv>
 #include <cstdint>
 #include <nlohmann/json.hpp>
@@ -23,8 +23,8 @@ bool asciiAlnum(unsigned char c)
 
 std::optional<std::string> bedrockGamertag(std::string_view value)
 {
-    constexpr int max_units = 48;  // 24 Unicode scalars, including a possible modern #suffix.
-    if (value.empty() || value.size() > 2 * max_units || value.front() == ' ' || value.back() == ' ') {
+    constexpr std::size_t max_scalars = 24;  // Includes a possible modern #suffix.
+    if (value.empty() || value.size() > 4 * max_scalars || value.front() == ' ' || value.back() == ' ') {
         return std::nullopt;
     }
     const auto suffix = value.find('#');
@@ -33,25 +33,33 @@ std::optional<std::string> bedrockGamertag(std::string_view value)
          (suffix + 1 == value.size() || value.find_first_not_of("0123456789", suffix + 1) != value.npos))) {
         return std::nullopt;
     }
-    wchar_t decoded[max_units]{};
-    const auto units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(),
-                                           static_cast<int>(value.size()), decoded, max_units);
-    if (units <= 0) {
-        return std::nullopt;
-    }
-    std::size_t length = 0;
-    for (int i = 0; i < units; ++i) {
-        const auto c = decoded[i];
+    auto tail = value;
+    for (std::size_t count = 0; !tail.empty(); ++count) {
+        const auto first = static_cast<unsigned char>(tail.front());
+        const auto prefix = static_cast<std::size_t>(std::countl_one(first));
+        if (count == max_scalars || prefix == 1 || prefix > 4 || prefix > tail.size()) {
+            return std::nullopt;
+        }
+        std::uint32_t c = first;
+        if (prefix != 0) {
+            c &= 0x7fU >> prefix;
+            for (std::size_t i = 1; i < prefix; ++i) {
+                const auto byte = static_cast<unsigned char>(tail[i]);
+                if ((byte & 0xc0U) != 0x80U) {
+                    return std::nullopt;
+                }
+                c = (c << 6) | (byte & 0x3fU);
+            }
+            constexpr std::uint32_t minimum[]{0x80, 0x800, 0x10000};
+            if (c < minimum[prefix - 2] || (c >= 0xd800 && c <= 0xdfff) || c > 0x10ffff) {
+                return std::nullopt;
+            }
+        }
         if ((c < 128 && !asciiAlnum(static_cast<unsigned char>(c)) && c != ' ' && c != '#') ||
             (c >= 0x7f && c <= 0x9f) || c == 0xa7 || c == 0x2028 || c == 0x2029) {
             return std::nullopt;
         }
-        if (c < 0xdc00 || c > 0xdfff) {
-            ++length;
-        }
-    }
-    if (length > 24) {
-        return std::nullopt;
+        tail.remove_prefix(prefix == 0 ? 1 : prefix);
     }
 
     std::string normalized(value);
@@ -133,18 +141,15 @@ BedrockResult loadBedrockHead(const std::string &gamertag, std::stop_token stop)
     }
     const Https http(stop, 20s);
     const auto segment = encodeGamertag(*key);
-    const auto lookup =
-        http.get(L"api.geysermc.org", L"/v2/xbox/xuid/" + std::wstring(segment.begin(), segment.end()),
-                 kLookupLimit, 3500);
+    const auto lookup = http.get("api.geysermc.org", "/v2/xbox/xuid/" + segment, kLookupLimit, 3500);
     const auto id = readXuid(lookup.status, lookup.body);
     if (const auto *error = std::get_if<BedrockError>(&id)) {
         return *error;
     }
     const auto &value = std::get<std::string>(id);
     const auto model =
-        http.get(L"persona.franchise.minecraft-services.net",
-                 L"/api/v1/profile/xuid/" + std::wstring(value.begin(), value.end()) + L"/image/ModelBinary",
-                 kMaxBedrockGlb, 13000);
+        http.get("persona.franchise.minecraft-services.net",
+                 "/api/v1/profile/xuid/" + value + "/image/ModelBinary", kMaxBedrockGlb, 13000);
     if (model.status == 404 || model.status == 204) {
         return BedrockError::NoModel;
     }

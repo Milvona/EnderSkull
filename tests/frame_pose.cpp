@@ -1,7 +1,8 @@
 #include "frame_pose.h"
 
-#include <charconv>
 #include <iostream>
+#include <locale>
+#include <sstream>
 #include <stdexcept>
 
 namespace {
@@ -64,11 +65,12 @@ class PositionExpression {
             return sin_;
         }
         float value{};
-        const auto [end, error] = std::from_chars(code_.data(), code_.data() + code_.size(), value);
-        if (error != std::errc{}) {
+        std::istringstream number{std::string(code_)};
+        number.imbue(std::locale::classic());
+        if (!(number >> std::noskipws >> value)) {
             throw std::runtime_error("unknown MoLang position operand");
         }
-        code_.remove_prefix(static_cast<std::size_t>(end - code_.data()));
+        code_.remove_prefix(number.eof() ? code_.size() : static_cast<std::size_t>(number.tellg()));
         return value;
     }
 

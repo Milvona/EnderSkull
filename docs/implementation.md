@@ -7,7 +7,7 @@
 - 离线 Bedrock 模型保存为 `model_v1` 快照，保留头部及配件的几何、贴图和染色。下载的 GLB 和 XUID 无需写入存档。旋转节点、非矩形网格和部分混合材质会导致模型不可用。本机导入的皮肤未必会出现在公开模型中。
 - Persona 在发放物品时保存为 `persona_v1` 快照，按外观内容去重。插件从符合协议 2225 的 `PlayerList ADD` 和 `PlayerSkin` 采集外观。假玩家使用独立 UUID，包中省略来源玩家的 XUID、PlayFab ID 和 ProfileHash，外观继续受客户端皮肤设置约束。[Mojang SerializedSkin 定义](https://github.com/Mojang/bedrock-protocol-docs/blob/v1.26.60/json/SerializedSkin.json)
 
-Java 皮肤先按用户名查 UUID，再读取会话资料的 `textures` 属性并从官方 CDN 下载材质。网络请求使用 HTTPS，不跟随重定向。WinHTTP、PNG 解码及快照生成在后台执行，同一请求合并并短期缓存。发放和写库回到主线程，掉线后不补发。参考 [Geyser SkinProvider](https://github.com/GeyserMC/Geyser/blob/1db6e739cbd958285ab96d0f35782de767c2612e/core/src/main/java/org/geysermc/geyser/skin/SkinProvider.java) 和 [SkinHelper NetworkSkin](https://github.com/Milvona/SkinHelper/blob/main/src/utils/NetworkSkin.cpp)。
+Java 皮肤先按用户名查 UUID，再读取会话资料的 `textures` 属性并从官方 CDN 下载材质。网络请求使用 HTTPS，不跟随重定向。下载、PNG 解码及快照生成在后台执行（Windows：WinHTTP / WIC；Linux：libcurl / libpng）。同一请求合并并短期缓存，发放和写库回到主线程，掉线后不补发。参考 [Geyser SkinProvider](https://github.com/GeyserMC/Geyser/blob/1db6e739cbd958285ab96d0f35782de767c2612e/core/src/main/java/org/geysermc/geyser/skin/SkinProvider.java) 和 [SkinHelper NetworkSkin](https://github.com/Milvona/SkinHelper/blob/main/src/utils/NetworkSkin.cpp)。
 
 ## 放置与 Persona 预览
 
@@ -27,6 +27,7 @@ Persona 预览与放置默认以同一套独立皮肤 ID 缓存外观。头部�
 
 ## 已有实机记录
 
+- Windows x64 和 Ubuntu 24.04（WSL）Release 各通过 26 项自动测试，实际下载同一 Java 皮肤得到相同快照键。Linux 隔离服以 Endstone 0.11.15 / BDS 1.26.60.6 加载插件并执行 `sk help`；这不包含客户端画面验收。
 - 原版 Windows 1.26.60.05 单客户端验证了 Persona 地面、墙面放置和重启恢复，以及旧存档普通头颅显示。
 - 同一客户端在无资源包下，用重新导入的 Notch 皮肤验证了普通与发光展示框、六个安装面、旋转、取出和重启恢复。墙面、地板、天花板各做过 32 次连续右键，地板另做过约 9 秒 80 次右键，抽帧未见原先的偏移。
 - 玩家穿戴的双端显示，以及普通 Bedrock 和 Persona 的展示框表现，仍需对应的实机回归。

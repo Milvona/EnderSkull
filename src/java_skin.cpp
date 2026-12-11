@@ -2,19 +2,17 @@
 
 #include "remote_io.h"
 
-#include <Windows.h>
 #include <algorithm>
 #include <nlohmann/json.hpp>
 #include <utility>
-#include <wincrypt.h>
 
 namespace enderskull {
 namespace {
 
 using Json = nlohmann::json;
 
-constexpr DWORD kJsonLimit = 16 * 1024;
-constexpr DWORD kPngLimit = 128 * 1024;
+constexpr std::size_t kJsonLimit = 16 * 1024;
+constexpr std::size_t kPngLimit = 128 * 1024;
 constexpr std::string_view kTexturePath = "textures.minecraft.net/texture/";
 
 bool isLetter(char ch)
@@ -73,24 +71,29 @@ std::string decodeBase64(std::string_view encoded)
     if (encoded.empty() || encoded.size() > kJsonLimit || encoded.size() % 4 != 0) {
         return {};
     }
-    const auto size = static_cast<DWORD>(encoded.size());
-    constexpr DWORD flags = CRYPT_STRING_BASE64 | CRYPT_STRING_STRICT;
-    DWORD bytes = 0;
-    if (!CryptStringToBinaryA(encoded.data(), size, flags, nullptr, &bytes, nullptr, nullptr) || bytes == 0) {
+    if (encoded.ends_with('=')) {
+        encoded.remove_suffix(encoded.ends_with("==") ? 2 : 1);
+    }
+    constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string decoded;
+    decoded.reserve(encoded.size() * 6 / 8);
+    unsigned accumulator = 0, bits = 0;
+    for (const auto c : encoded) {
+        const auto digit = alphabet.find(c);
+        if (digit == alphabet.npos) {
+            return {};
+        }
+        accumulator = (accumulator << 6) | static_cast<unsigned>(digit);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            decoded.push_back(static_cast<char>((accumulator >> bits) & 0xffU));
+        }
+    }
+    if ((accumulator & ((1U << bits) - 1)) != 0) {
         return {};
     }
-    std::string decoded(bytes, '\0');
-    if (!CryptStringToBinaryA(encoded.data(), size, flags, reinterpret_cast<BYTE *>(decoded.data()), &bytes,
-                              nullptr, nullptr)) {
-        return {};
-    }
-    decoded.resize(bytes);
     return decoded;
-}
-
-std::wstring wideAscii(std::string_view text)
-{
-    return {text.begin(), text.end()};
 }
 
 bool missing(const HttpReply &reply)
@@ -195,9 +198,8 @@ JavaResult loadJavaSkin(const JavaKey &key, std::stop_token stop)
     auto hash = normalized->value;
     bool slim = false;
     if (key.source == JavaSource::Player) {
-        const auto lookup =
-            http.get(L"api.minecraftservices.com",
-                     L"/minecraft/profile/lookup/name/" + wideAscii(normalized->value), kJsonLimit);
+        const auto lookup = http.get("api.minecraftservices.com",
+                                     "/minecraft/profile/lookup/name/" + normalized->value, kJsonLimit);
         if (missing(lookup)) {
             return JavaError::UnknownPlayer;
         }
@@ -212,7 +214,7 @@ JavaResult loadJavaSkin(const JavaKey &key, std::stop_token stop)
             return JavaError::Unavailable;
         }
         const auto session =
-            http.get(L"sessionserver.mojang.com", L"/session/minecraft/profile/" + wideAscii(id), kJsonLimit);
+            http.get("sessionserver.mojang.com", "/session/minecraft/profile/" + std::string(id), kJsonLimit);
         if (session.status != 200) {
             return missing(session) ? JavaError::UnknownPlayer : JavaError::Unavailable;
         }
@@ -224,7 +226,7 @@ JavaResult loadJavaSkin(const JavaKey &key, std::stop_token stop)
         slim = skin->slim;
     }
 
-    const auto image = http.get(L"textures.minecraft.net", L"/texture/" + wideAscii(hash), kPngLimit);
+    const auto image = http.get("textures.minecraft.net", "/texture/" + hash, kPngLimit);
     if (missing(image)) {
         return JavaError::MissingTexture;
     }
