@@ -1,7 +1,9 @@
 #include "appearance/Appearance.h"
 #include "appearance/ClassicGeometry.h"
+#include "display/AnimatedSkins.h"
 #include "display/StandAnimation.h"
 #include "display/StandFit.h"
+#include "display/StandView.h"
 #include "display/Wear.h"
 #include "platform/Crypto.h"
 
@@ -468,6 +470,122 @@ void testTrace()
     check(trace.take().size() < 300 && trace.stats().dropped > 0, "bounded diagnostic log queue");
 }
 
+void testStandSchedule()
+{
+    using namespace enderskull;
+    using protocol::PacketId;
+    constexpr std::uint64_t runtime = 700;
+    const auto equipment = armor(runtime, SkinTag::String, false, false, std::string(64, 'a'), -967);
+    const auto data = [&](int pose, int hurt, float scale = 1.0F) {
+        Wire w;
+        w.uvar(runtime);
+        w.uvar(3);
+        w.meta(38, 3);
+        w.real(scale);
+        w.meta(79, 2);
+        w.svar(pose);
+        w.meta(11, 2);
+        w.svar(hurt);
+        w.uvar(0);
+        w.uvar(0);
+        w.uvar(1);
+        return w.bytes;
+    };
+    StandView view;
+    std::vector<protocol::Packet> sent;
+    const StandView::Send send = [&](const auto &packet) { sent.push_back(packet); };
+    const auto equip = [&](StandView &target) {
+        check(!target.observe(0, MobArmorEquipment, equipment, {}), "prejoin equipment passes through");
+        (void)target.observe(2, AddActor, spawn(runtime, -170, 1), {});
+        target.join(3);
+        (void)target.observe(4, SetActorData, data(1, 0), send);
+    };
+    equip(view);
+    ActorId next = protocol::kFirstSyntheticActor;
+    int loads = 0;
+    AnimatedSkins skins([&](std::string_view) -> std::optional<std::string> {
+        ++loads;
+        return "wire";
+    });
+    std::vector<int> due;
+    for (int tick = 4; tick < 300; ++tick) {
+        check(view.due(tick) == (view.nextWake() <= static_cast<std::uint64_t>(tick)),
+              "scheduler and per-view deadline agree");
+        if (view.due(tick)) {
+            due.push_back(tick);
+            view.refresh(tick, skins, next, send);
+        }
+        if (tick == 23) {
+            check(sent.size() == 1 && sent.front().id == PacketId::PlayerList, "preload before adding");
+        }
+        if (tick == 27) {
+            check(sent.size() == 2 && sent.back().id == PacketId::AddPlayer, "four-tick add delay");
+        }
+        if (tick == 56) {
+            check(!view.observe(tick, MobArmorEquipment, equipment, send), "never mask before presentation");
+        }
+    }
+    check(due == std::vector<int>{23, 27, 43, 53, 57} && loads == 1 &&
+              sent.back().id == PacketId::MobArmorEquipment && !view.expired(300),
+          "warmup and all stages run exactly once; joined idle viewers do not expire");
+    const auto hidden = sent.back().payload;
+    sent.clear();
+    check(view.observe(300, MobArmorEquipment, equipment, send) == hidden && sent.empty(),
+          "identical armor is remasked without restarting the actor");
+    (void)view.observe(301, SetActorData, data(12, 8), send);
+    check(sent.size() == 1 &&
+              sent.back().payload == protocol::previewMark(next - 1, frameMark(12, 8, 0)).payload &&
+              !view.due(303) && view.due(304),
+          "synchronous pose, timer only for interrupted hurt");
+    view.refresh(304, skins, next, send);
+    check(sent.back().payload == protocol::previewMark(next - 1, frameMark(12, 0, 0)).payload &&
+              !view.due(999),
+          "one timed reset then no polling");
+    (void)view.observe(305, SetActorData, data(2, 0, 0.5F), send);
+    check(sent.back().payload == equipment && !view.due(999), "restore real helmet on unsupported scale");
+    (void)view.observe(306, SetActorData, data(2, 0), send);
+    check(view.due(307), "initially unsupported stands wake on a good sample");
+    (void)view.observe(307, ChangeDimension, "d", send);
+    check(!view.due(999), "no stale work after dimension reset");
+    StandView expired;
+    (void)expired.observe(0, MobArmorEquipment, equipment, {});
+    check(expired.nextWake() == 11 && !expired.due(11), "early data expiry needs no player scan");
+    expired.expireEarly(11);
+    check(expired.nextWake() == 201 && !expired.expired(200) && expired.expired(201),
+          "bound prejoin lifetime");
+    (void)expired.observe(11, AddActor, spawn(runtime, -170, 1), {});
+    expired.join(11);
+    (void)expired.observe(12, SetActorData, data(1, 0), send);
+    check(!expired.due(31), "early equipment expires even across idle ticks");
+
+    StandView failed;
+    equip(failed);
+    for (int tick : {23, 27, 43, 53}) {
+        failed.refresh(tick, skins, next, send);
+    }
+    sent.clear();
+    bool caught = false;
+    try {
+        failed.refresh(57, skins, next, [&](const protocol::Packet &packet) {
+            sent.push_back(packet);
+            if (packet.id == PacketId::MobArmorEquipment && packet.payload == hidden) {
+                throw std::runtime_error("swap");
+            }
+            if (packet.id == PacketId::SetActorLink) {
+                throw std::runtime_error("detach");
+            }
+        });
+    }
+    catch (const std::runtime_error &error) {
+        caught = std::string_view(error.what()) == "swap";
+    }
+    check(caught && sent.size() >= 4 && sent[sent.size() - 3].id == PacketId::RemoveActor &&
+              sent[sent.size() - 2].id == PacketId::PlayerList && sent.back().payload == equipment &&
+              !failed.due(256) && failed.due(257),
+          "failed mask rolls back all stages and throttles retry");
+    check(!failed.observe(58, MobArmorEquipment, equipment, send), "failure never masks the next equipment");
+}
+
 void testMotionReference()
 {
     using namespace enderskull::standprobe::motion;
@@ -724,6 +842,9 @@ int main(int argc, char **argv)
             testOverlay();
             testClassicWire();
         }
+        else if (mode == "schedule") {
+            testStandSchedule();
+        }
         else if (mode == "motion") {
             testMotionReference();
         }
@@ -732,7 +853,7 @@ int main(int argc, char **argv)
         }
         else {
             throw std::invalid_argument(
-                "Select wire, lifecycle, overlay, motion, fit, or golden <fixture directory>.");
+                "Select wire, lifecycle, overlay, schedule, motion, fit, or golden <fixture directory>.");
         }
         return 0;
     }

@@ -1,22 +1,27 @@
 #pragma once
 
+#include "display/FrameSelection.h"
 #include "display/Wear.h"
 #include "protocol/FrameWire.h"
 #include "protocol/Packets.h"
 
 #include <endstone/endstone.hpp>
+#include <map>
+#include <optional>
+#include <string>
 #include <unordered_map>
 
 namespace enderskull {
 
 class AnimatedSkins;
 class SceneBlocks;
+class DisplayPlayers;
 
 // Mirrors only frame data delivered to this client. The actual item and block actor are untouched.
 class FrameDisplay {
   public:
     void observe(endstone::PacketSendEvent &event, SceneBlocks &blocks);
-    void refresh(endstone::Server &server, SceneBlocks &blocks, AnimatedSkins &skins, ActorId &nextActor);
+    void refresh(DisplayPlayers &players, SceneBlocks &blocks, AnimatedSkins &skins, ActorId &nextActor);
     void unload(std::string_view dimension, ChunkPos chunk);
     void join(const endstone::Player &player);
     void forget(const endstone::Player &player);
@@ -40,7 +45,7 @@ class FrameDisplay {
         std::optional<Visual> visual;
         std::uint8_t turn;
         bool glow;
-        bool unavailable = false;
+        std::uint64_t observedAt, retryAt = 0;
         bool unloaded = false;
         bool remask = false;
     };
@@ -50,6 +55,8 @@ class FrameDisplay {
         std::map<BlockPos, Entry> frames;
         std::uint64_t ready_at = 0;
         std::uint64_t created = 0;
+        frame::Selection selection{};
+        bool retiredOnDeath = false;
     };
 
     void send(const endstone::Player &player, const protocol::Packet &packet);
@@ -57,6 +64,9 @@ class FrameDisplay {
                 const protocol::FrameUpdate &update, std::string_view original,
                 endstone::PacketSendEvent *event, SceneBlocks &blocks);
     void retire(const endstone::Player &player, Entry &entry, bool restore);
+    void reset(const endstone::Player &player, Audience &audience, bool dead = false);
+    struct Refresh;
+    void advance(Refresh &round, BlockPos pos, Entry &entry);
     void refreshAudience(const endstone::Player &player, Audience &audience, SceneBlocks &blocks,
                          AnimatedSkins &skins, ActorId &nextActor);
 

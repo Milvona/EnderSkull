@@ -3,9 +3,11 @@
 #include "world/Head.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -123,11 +125,49 @@ class HelmetWear {
 struct WearTarget {
     std::uint64_t revision;
     WearPose pose;
-    std::string_view skin;
+    std::shared_ptr<const std::string> skin;
 };
 
-using WearTargets =
-    std::map<std::uint64_t, WearTarget>;  // The real wearer's runtime ID is only a lookup key.
+// The completed active list owns the skin and pose until all recipients have been served.
+// Keep the first eight eligible owners, ordered by runtime ID as in the old map.
+class WearTargets {
+  public:
+    using Entry = std::pair<std::uint64_t, const WearTarget *>;
+    static constexpr std::size_t kCapacity = 8;
+
+    void add(std::uint64_t, const WearTarget &&) = delete;
+    void add(std::uint64_t id, const WearTarget &target) noexcept
+    {
+        if (full()) {
+            return;
+        }
+        const auto end = mEntries.begin() + mSize;
+        const auto it = std::ranges::lower_bound(mEntries.begin(), end, id, {}, &Entry::first);
+        if (it == end || it->first != id) {
+            std::move_backward(it, end, end + 1);
+            *it = {id, &target};
+            ++mSize;
+        }
+    }
+    [[nodiscard]] bool full() const noexcept
+    {
+        return mSize == kCapacity;
+    }
+    [[nodiscard]] std::span<const Entry> entries() const noexcept
+    {
+        return {mEntries.data(), mSize};
+    }
+    [[nodiscard]] const WearTarget *find(std::uint64_t id) const noexcept
+    {
+        const auto list = entries();
+        const auto it = std::ranges::lower_bound(list, id, {}, &Entry::first);
+        return it != list.end() && it->first == id ? it->second : nullptr;
+    }
+
+  private:
+    std::array<Entry, kCapacity> mEntries{};
+    std::size_t mSize = 0;
+};
 
 struct WearActor {
     ActorUuid uuid;
@@ -143,13 +183,13 @@ class WearView {
         for (auto it = mShown.begin(); it != mShown.end();) {
             auto &entry = it->second;
             const auto found = targets.find(it->first);
-            if (it->first == viewer || found == targets.end() || found->second.revision != entry.revision ||
-                distanceSquared(found->second.pose.origin, entry.sent.origin) > 64.0F) {
+            if (it->first == viewer || !found || found->revision != entry.revision ||
+                distanceSquared(found->pose.origin, entry.sent.origin) > 64.0F) {
                 remove(entry.actor);
                 it = mShown.erase(it);
                 continue;
             }
-            const auto &pose = found->second.pose;
+            const auto &pose = found->pose;
             if (wearPoseChanged(entry.sent, pose)) {
                 move(entry.actor.id, pose);
                 entry.sent = pose;
@@ -164,12 +204,12 @@ class WearView {
             }
             ++it;
         }
-        for (const auto &[owner, target] : targets) {
+        for (const auto &[owner, target] : targets.entries()) {
             if (owner == viewer || mShown.contains(owner)) {
                 continue;
             }
-            const auto actor = spawn(next++, target);
-            mShown.emplace(owner, Entry{actor, target.revision, tick, target.pose});
+            const auto actor = spawn(next++, *target);
+            mShown.emplace(owner, Entry{actor, target->revision, tick, target->pose});
             break;  // Spread large PlayerList skin loads across ticks per observer.
         }
     }

@@ -2,8 +2,9 @@
 
 #include "commands/Messages.h"
 #include "display/AnimatedSkins.h"
+#include "display/SceneSafety.h"
 #include "protocol/Packets.h"
-#include "server/SceneSafety.h"
+#include "server/DisplayPlayers.h"
 #include "server/ServerAccess.h"
 
 #include <filesystem>
@@ -73,21 +74,15 @@ void EnderSkullPlugin::refreshDisplays()
     if (!mStore) {
         return;
     }
-    try {
+    Cleanup scenes;
+    scenes.attempt([&] {
         AnimatedSkins skins(*mStore);
-        refreshWear(skins);
-        Cleanup scenes;
-        scenes.attempt([&] { mStandDisplay.refresh(getServer(), skins, mNextActor); });
-        scenes.attempt([&] { mFrameDisplay.refresh(getServer(), mSceneBlocks, skins, mNextActor); });
-        scenes.rethrow();
-    }
-    catch (const std::exception &error) {
-        getLogger().error(msg::kRefreshFailed.get(serverLanguage(getServer()), error.what()));
-    }
-    catch (...) {
-        const auto language = serverLanguage(getServer());
-        getLogger().error(msg::kRefreshFailed.get(language, msg::kUnknownError.get(language)));
-    }
+        DisplayPlayers players(getServer());
+        scenes.attempt([&] { refreshWear(players, skins); });
+        scenes.attempt([&] { mStandDisplay.refresh(players, skins, mNextActor); });
+        scenes.attempt([&] { mFrameDisplay.refresh(players, mSceneBlocks, skins, mNextActor); });
+    });
+    reportRefresh(scenes);
 }
 
 void EnderSkullPlugin::onDisable()
@@ -152,6 +147,11 @@ void EnderSkullPlugin::onDisplayPacket(endstone::PacketSendEvent &event)
     Cleanup scenes;
     scenes.attempt([&] { mStandDisplay.observe(event); });
     scenes.attempt([&] { mFrameDisplay.observe(event, mSceneBlocks); });
+    reportRefresh(scenes);
+}
+
+void EnderSkullPlugin::reportRefresh(const Cleanup &scenes)
+{
     try {
         scenes.rethrow();
     }
@@ -236,15 +236,18 @@ void EnderSkullPlugin::onRespawn(endstone::PlayerRespawnEvent &event)
 
 void EnderSkullPlugin::resetViewer(const endstone::Player &player)
 {
-    mWearAudience.addPlayer(player);
+    Cleanup scenes;
+    scenes.attempt([&] { mWearAudience.addPlayer(player); });
     if (const auto it = mViewers.find(player.getUniqueId()); it != mViewers.end()) {
-        it->second.helmet.reset();
-        clearAvatar(player, it->second);
-        clearView(player, it->second);
-        clearWear(player, it->second);
-        it->second.dimension.clear();
-        it->second.ready_frame = mFrame + 2;
+        auto &viewer = it->second;
+        viewer.helmet.reset();
+        viewer.dimension.clear();
+        viewer.ready_frame = mFrame + 2;
+        scenes.attempt([&] { clearAvatar(player, viewer); });
+        scenes.attempt([&] { clearView(player, viewer); });
+        scenes.attempt([&] { clearWear(player, viewer); });
     }
+    reportRefresh(scenes);
 }
 
 }  // namespace enderskull

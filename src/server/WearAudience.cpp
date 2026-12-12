@@ -65,10 +65,10 @@ void WearAudience::observe(protocol::PacketId id, const endstone::SocketAddress 
     }
 }
 
-bool WearAudience::sees(const endstone::SocketAddress &address, std::uint64_t runtime) const
+const WearAudience::KnownPlayers *WearAudience::known(const endstone::SocketAddress &address) const
 {
     const auto it = mViewers.find(address);
-    return it != mViewers.end() && it->second.contains(runtime);
+    return it == mViewers.end() ? nullptr : &it->second;
 }
 
 void WearAudience::clear()

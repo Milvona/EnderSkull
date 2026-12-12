@@ -3,19 +3,21 @@
 #include "appearance/Appearance.h"
 #include "display/AnimatedSkins.h"
 #include "display/FramePose.h"
+#include "display/SceneSafety.h"
 #include "platform/Crypto.h"
+#include "server/DisplayPlayers.h"
 #include "server/SceneBlocks.h"
-#include "server/SceneSafety.h"
 
-#include <span>
+#include <algorithm>
+#include <utility>
 
 namespace enderskull {
 namespace {
 
 constexpr auto kBlockActor = static_cast<protocol::PacketId>(protocol::kFrameBlockActorPacketId);
-constexpr std::size_t kMaxViewers = 256, kMaxFrames = 128, kMaxVisible = 16;
+constexpr std::size_t kMaxViewers = 256;
 constexpr std::size_t kMaxOverlayBytes = 4096;
-constexpr float kRadius = 32.0F;
+constexpr std::uint64_t kRetryTicks = 200, kChunkGrace = 40, kChunkRetry = 4;
 constexpr std::uint64_t kJoinWarmup = 20, kAdd = 4, kReveal = 20, kShow = 34;
 
 }  // namespace
@@ -36,10 +38,24 @@ void FrameDisplay::retire(const endstone::Player &player, Entry &entry, bool res
     if (restore && visual->shown) {
         cleanup.attempt([&] { send(player, {kBlockActor, entry.original}); });
     }
-    for (const auto &packet : protocol::despawnAvatar(visual->actor.uuid, visual->actor.id)) {
-        if (!visual->add || packet.id != protocol::PacketId::RemoveActor) {
-            cleanup.attempt([&] { send(player, packet); });
-        }
+    cleanup.attempt([&] {
+        sendDespawn(
+            visual->actor.uuid, visual->actor.id, [&](const auto &packet) { send(player, packet); },
+            !visual->add);
+    });
+    cleanup.rethrow();
+}
+
+void FrameDisplay::reset(const endstone::Player &player, Audience &audience, bool dead)
+{
+    Cleanup cleanup;
+    audience.selection = {};
+    audience.retiredOnDeath = dead;
+    for (auto &[_, entry] : audience.frames) {
+        cleanup.attempt([&] { retire(player, entry, dead && !entry.unloaded); });
+    }
+    if (!dead) {
+        audience.frames.clear();
     }
     cleanup.rethrow();
 }
@@ -61,13 +77,10 @@ void FrameDisplay::observe(endstone::PacketSendEvent &event, SceneBlocks &blocks
     auto audience = mViewers.find(address);
     if (id == static_cast<int>(protocol::PacketId::ChangeDimension)) {
         if (audience != mViewers.end()) {
-            for (auto &[_, entry] : audience->second.frames) {
-                retire(*player, entry, false);
-            }
-            audience->second.frames.clear();
             if (audience->second.ready_at) {
                 audience->second.ready_at = mTick + kJoinWarmup;
             }
+            reset(*player, audience->second);
         }
         return;
     }
@@ -92,6 +105,7 @@ void FrameDisplay::observe(endstone::PacketSendEvent &event, SceneBlocks &blocks
     if (!decoded || decoded->dimension != static_cast<int>(player->getDimension().getType())) {
         return;
     }
+    Cleanup cleanup;
     if (audience != mViewers.end() && audience->second.dimension == dimensionKey(player->getDimension())) {
         auto &frames = audience->second.frames;
         for (auto it = frames.begin(); it != frames.end();) {
@@ -104,13 +118,16 @@ void FrameDisplay::observe(endstone::PacketSendEvent &event, SceneBlocks &blocks
                 continue;
             }
             // The replacement snapshot overwrites the client state, so do not replay stale NBT.
-            retire(*player, it->second, false);
+            audience->second.selection.invalidate();
+            blocks.invalidate(audience->second.dimension, pos);
+            cleanup.attempt([&] { retire(*player, it->second, false); });
             it = frames.erase(it);
         }
     }
     for (const auto &update : decoded->updates) {
-        record(*player, address, update, update.original_payload, nullptr, blocks);
+        cleanup.attempt([&] { record(*player, address, update, update.original_payload, nullptr, blocks); });
     }
+    cleanup.rethrow();
 }
 
 void FrameDisplay::record(const endstone::Player &player, const endstone::SocketAddress &address,
@@ -125,10 +142,7 @@ void FrameDisplay::record(const endstone::Player &player, const endstone::Socket
     const auto world = dimensionKey(dimension);
     blocks.invalidate(world, update.position);
     if (audience != mViewers.end() && audience->second.dimension != world) {
-        for (auto &[_, entry] : audience->second.frames) {
-            retire(player, entry, false);
-        }
-        audience->second.frames.clear();
+        reset(player, audience->second);
         audience->second.dimension = world;
     }
     if (audience == mViewers.end()) {
@@ -138,195 +152,251 @@ void FrameDisplay::record(const endstone::Player &player, const endstone::Socket
         audience = mViewers.try_emplace(address, Audience{world, {}, 0, mTick}).first;
     }
     auto &frames = audience->second.frames;
+    auto &selection = audience->second.selection;
     auto existing = frames.find(update.position);
     if (existing != frames.end() && (!custom || existing->second.key != *update.skin_key ||
                                      existing->second.glow != update.glow || existing->second.unloaded)) {
-        retire(player, existing->second, false);  // The incoming authoritative item replaces our old view.
-        frames.erase(existing);
+        selection.invalidate();
+        // Even a failed retirement must not resurrect the item replaced by the incoming packet.
+        auto removed = frames.extract(existing);
+        retire(player, removed.mapped(), false);
         existing = frames.end();
     }
     if (!custom) {
         return;
     }
     if (existing == frames.end()) {
-        if (frames.size() >= kMaxFrames) {
+        if (frames.size() >= frame::Selection::kMaxFrames) {
             const auto here = player.getLocation();
             const Point eye{here.getX(), here.getY(), here.getZ()};
-            const auto distance = [&](BlockPos p) {
-                return distanceSquared(
-                    eye, {static_cast<float>(p.x), static_cast<float>(p.y), static_cast<float>(p.z)});
-            };
+            const auto distance = [&](BlockPos pos) { return frame::Selection::distance(eye, pos); };
             const auto far =
                 std::ranges::max_element(frames, {}, [&](const auto &pair) { return distance(pair.first); });
             if (distance(far->first) <= distance(update.position)) {
                 return;
             }
+            selection.invalidate();
             retire(player, far->second, true);
             frames.erase(far);
         }
+        selection.invalidate();
         frames.emplace(update.position, Entry{*update.skin_key,
                                               std::string(original),
                                               *update.masked_payload,
                                               {},
                                               update.turn,
-                                              update.glow});
+                                              update.glow,
+                                              mTick});
         return;
     }
     auto &entry = existing->second;
-    entry.original = original;
-    entry.masked = *update.masked_payload;
+    entry.observedAt = mTick;
+    if (entry.original != original) {
+        entry.original = original;
+        entry.masked = *update.masked_payload;
+    }
     entry.turn = update.turn;
-    if (entry.visual && entry.visual->shown) {
-        auto &visual = *entry.visual;
-        // The packet provides the per-client item and rotation, not a native block observation.
-        if (event && blocks.read(dimension, world, update.position).frameFace(entry.glow) != visual.face) {
-            retire(player, entry, false);
-            return;  // The unmodified incoming update already restores the item.
-        }
-        if (visual.turn != entry.turn) {
-            if (const auto mark = frame::orientationMark(visual.face, entry.turn)) {
-                // The clip applies rotation and neck compensation from this one mark; moving the
-                // actor separately would interpolate the pivot against a different rotation step.
-                send(player, protocol::previewMark(visual.actor.id, *mark));
-                visual.turn = entry.turn;
+    if (!entry.visual || !entry.visual->shown) {
+        return;
+    }
+    auto &visual = *entry.visual;
+    entry.remask = true;
+    selection.wake();
+    // Terrain is never rewritten. Its replacement mask is applied only after native verification.
+    if (!event) {
+        return;
+    }
+    const auto matches = [&] {
+        return blocks.read(dimension, world, update.position).frameFace(entry.glow) == visual.face;
+    };
+    if (!matches()) {
+        retire(player, entry, false);
+        return;
+    }
+    if (visual.turn != entry.turn) {
+        if (const auto mark = frame::orientationMark(visual.face, entry.turn)) {
+            // Rotation and neck compensation belong to one absolute mark, never separate movement.
+            send(player, protocol::previewMark(visual.actor.id, *mark));
+            visual.turn = entry.turn;
+            if (!matches()) {
+                retire(player, entry, false);
+                return;
             }
         }
-        entry.remask = event == nullptr;
-        if (event) {
-            event->setPayload(entry.masked);
-        }
     }
+    event->setPayload(entry.masked);
+    entry.remask = false;
+}
+
+// A single recipient's synchronous pass. These references are never retained by the selection.
+struct FrameDisplay::Refresh {
+    const endstone::Player &player;
+    const endstone::Dimension &dimension;
+    Audience &audience;
+    SceneBlocks &blocks;
+    AnimatedSkins &skins;
+    ActorId &nextActor;
+    bool spawned = false;
+};
+
+void FrameDisplay::advance(Refresh &round, BlockPos pos, Entry &entry)
+{
+    auto &[player, dimension, audience, blocks, skins, nextActor, spawned] = round;
+    const auto inspect = [&] { return blocks.read(dimension, audience.dimension, pos); };
+    const auto snapshot = inspect();
+    const auto face = snapshot.frameFace(entry.glow);
+    if (!face || entry.unloaded) {
+        audience.selection.invalidate();
+        retire(player, entry, false);
+        if (!entry.unloaded && snapshot.kind == BlockKind::Unloaded &&
+            mTick - entry.observedAt <= kChunkGrace) {
+            entry.retryAt = mTick + kChunkRetry;
+        }
+        else {
+            audience.frames.erase(pos);
+        }
+        return;
+    }
+    if (entry.visual && entry.visual->face != *face) {
+        retire(player, entry, true);
+    }
+    if (!entry.visual) {
+        if (spawned) {
+            return;
+        }
+        const auto view = frame::pose(pos, *face, entry.turn);
+        if (!view) {
+            return;
+        }
+        const auto skin = skins.get(entry.key);
+        if (!skin) {
+            audience.selection.invalidate();
+            entry.retryAt = mTick + kRetryTicks;
+            return;
+        }
+        const WearActor actor{randomActorUuid(), nextActor++};
+        auto packets = skins.spawns.worn(actor.uuid, actor.id, view->actor, skin);
+        entry.visual = Visual{actor, mTick, *face, entry.turn, std::move(packets.add)};
+        spawned = true;
+        send(player, *packets.list);
+        return;
+    }
+    auto &visual = *entry.visual;
+    const auto id = visual.actor.id;
+    const auto age = mTick - visual.born;
+    if (visual.add && age >= kAdd) {
+        auto add = std::exchange(visual.add, std::nullopt);
+        send(player, *add);
+    }
+    if (!visual.revealed && age >= kReveal) {
+        send(player, protocol::reveal(id));
+        visual.revealed = true;
+    }
+    if (visual.shown ? !entry.remask : age < kShow) {
+        return;
+    }
+    if (!visual.shown || visual.turn != entry.turn) {
+        const auto mark = frame::orientationMark(*face, entry.turn);
+        if (!mark) {
+            return;
+        }
+        send(player, protocol::previewMark(id, *mark));
+        visual.turn = entry.turn;
+    }
+    if (!visual.shown) {
+        for (const auto &packet : protocol::animateSmallHead(id)) {
+            send(player, packet);
+        }
+        static const auto expression = frame::orientationExpression();
+        send(player, protocol::playAnimation(id, "animation.ender_dragon.neck_head_movement",
+                                             "esk_frame_axes", expression));
+    }
+    // A synchronous callback during an earlier send may have invalidated this block.
+    if (entry.unloaded || inspect().frameFace(entry.glow) != *face) {
+        retire(player, entry, false);
+        return;
+    }
+    visual.shown = true;
+    send(player, {kBlockActor, entry.masked});
+    entry.remask = false;
 }
 
 void FrameDisplay::refreshAudience(const endstone::Player &player, Audience &audience, SceneBlocks &blocks,
                                    AnimatedSkins &skins, ActorId &nextActor)
 {
+    if (!player.isValid()) {
+        reset(player, audience);
+        return;
+    }
     const auto &dimension = player.getDimension();
-    const auto location = player.getLocation();
-    const Point here{location.getX(), location.getY(), location.getZ()};
-    if (!player.isValid() || audience.dimension != dimensionKey(dimension)) {
-        for (auto &[_, entry] : audience.frames) {
-            retire(player, entry, false);
-        }
-        audience.frames.clear();
+    if (audience.dimension != dimensionKey(dimension)) {
+        reset(player, audience);
         return;
     }
     if (player.isDead()) {
-        for (auto &[_, entry] : audience.frames) {
-            retire(player, entry, !entry.unloaded);
+        if (!audience.retiredOnDeath) {
+            reset(player, audience, true);
         }
         return;
     }
-    struct Candidate {
-        BlockPos pos;
-        Entry *entry;
-        float distance;
-    };
-    std::array<Candidate, kMaxFrames> nearby;
-    std::size_t count = 0;
-    for (auto it = audience.frames.begin(); it != audience.frames.end();) {
-        const auto pos = it->first;
-        auto &entry = it->second;
-        const Point center{static_cast<float>(pos.x) + 0.5F, static_cast<float>(pos.y) + 0.5F,
-                           static_cast<float>(pos.z) + 0.5F};
-        const auto d = distanceSquared(here, center);
-        if (entry.unloaded || !blocks.loaded(audience.dimension, chunkPosition(pos))) {
-            retire(player, entry, false);
-            it = audience.frames.erase(it);
-            continue;
-        }
-        if (d <= kRadius * kRadius && !entry.unavailable) {
-            nearby[count++] = {pos, &entry, d};
-        }
-        else {
-            retire(player, entry, true);
-        }
-        ++it;
-    }
-    // Rank only the visible prefix, preserving reproducible selection at equal distances.
-    const std::span candidates(nearby.data(), count);
-    const auto visible = std::min(count, kMaxVisible);
-    const auto rank = [](const Candidate &candidate) { return std::pair{candidate.distance, candidate.pos}; };
-    if (count == visible) {
-        std::ranges::sort(candidates, {}, rank);
-    }
-    else {
-        std::ranges::partial_sort(candidates, candidates.begin() + visible, {}, rank);
-    }
-    for (const auto &candidate : candidates.subspan(visible)) {
-        retire(player, *candidate.entry, true);
+    audience.retiredOnDeath = false;
+    const auto location = player.getLocation();
+    const Point here{location.getX(), location.getY(), location.getZ()};
+    auto &selection = audience.selection;
+    auto &frames = audience.frames;
+    Cleanup cleanup;
+    selection.update(
+        here, mTick,
+        [&](const auto &add) {
+            for (auto it = frames.begin(); it != frames.end();) {
+                auto &[pos, entry] = *it;
+                if (entry.unloaded || !blocks.loaded(audience.dimension, chunkPosition(pos))) {
+                    cleanup.attempt([&] { retire(player, entry, false); });
+                    // A packet can precede the native chunk load, but an explicit unload is final.
+                    if (entry.unloaded || mTick - entry.observedAt > kChunkGrace) {
+                        it = frames.erase(it);
+                        continue;
+                    }
+                    entry.retryAt = std::max(entry.retryAt, mTick + kChunkRetry);
+                }
+                add(pos, entry.retryAt);
+                ++it;
+            }
+        },
+        [&](BlockPos pos) {
+            if (auto it = frames.find(pos); it != frames.end()) {
+                cleanup.attempt([&] { retire(player, it->second, true); });
+            }
+        });
+    if (!selection.needsVisit(mTick)) {
+        cleanup.rethrow();
+        return;
     }
 
-    bool spawned = false;
-    for (const auto &[pos, selected, _] : candidates.first(visible)) {
-        auto &entry = *selected;
-        const bool recheck = !entry.visual || !entry.visual->shown || entry.remask || mTick % 5 == 0;
-        const auto face = recheck ? blocks.read(dimension, audience.dimension, pos).frameFace(entry.glow)
-                                  : std::optional(entry.visual->face);
-        if (!face) {
-            retire(player, entry, false);
-            audience.frames.erase(pos);
+    Refresh round{player, dimension, audience, blocks, skins, nextActor};
+    bool settled = true;
+    selection.wake();
+    for (const auto pos : selection.positions()) {
+        auto &entry = frames.at(pos);
+        if (!entry.visual || !entry.visual->shown || entry.remask) {
+            settled = false;
+        }
+        else if (mTick % 5 != 0) {
             continue;
         }
-        if (entry.visual && entry.visual->face != *face) {
-            retire(player, entry, true);
-        }
-        if (!entry.visual) {
-            if (spawned) {
-                continue;
-            }
-            const auto view = frame::pose(pos, *face, entry.turn);
-            if (!view) {
-                continue;
-            }
-            const auto skin = skins.get(entry.key);
-            if (!skin) {
-                entry.unavailable =
-                    true;  // Unknown, legacy-cropped, or unsupported skin: retain the real item.
-                continue;
-            }
-            const WearActor actor{randomActorUuid(), nextActor++};
-            auto packets = protocol::spawnWornPersona(actor.uuid, actor.id, view->actor, *skin);
-            entry.visual = Visual{actor, mTick, *face, entry.turn, std::move(packets[1])};
-            send(player, packets[0]);
-            spawned = true;
-            continue;
-        }
-        auto &visual = *entry.visual;
-        const auto id = visual.actor.id;
-        const auto age = mTick - visual.born;
-        if (visual.add && age >= kAdd) {
-            send(player, *visual.add);
-            visual.add.reset();
-        }
-        if (!visual.revealed && age >= kReveal) {
-            send(player, protocol::reveal(id));
-            visual.revealed = true;
-        }
-        if (!visual.shown && age >= kShow) {
-            const auto mark = frame::orientationMark(*face, entry.turn);
-            if (!mark) {
-                continue;
-            }
-            send(player, protocol::previewMark(id, *mark));
-            for (const auto &packet : protocol::animateSmallHead(id)) {
-                send(player, packet);
-            }
-            static const auto expression = frame::orientationExpression();
-            send(player, protocol::playAnimation(id, "animation.ender_dragon.neck_head_movement",
-                                                 "esk_frame_axes", expression));
-            send(player, {kBlockActor, entry.masked});
-            visual.turn = entry.turn;
-            visual.shown = true;
-            entry.remask = false;
-        }
-        else if (visual.shown && std::exchange(entry.remask, false)) {
-            send(player, {kBlockActor, entry.masked});
+        if (!cleanup.attempt([&] { advance(round, pos, entry); })) {
+            selection.invalidate();
+            entry.retryAt = mTick + kRetryTicks;
+            cleanup.attempt([&] { retire(player, entry, !entry.unloaded); });
         }
     }
+    if (settled && !round.spawned) {
+        selection.settle();
+    }
+    cleanup.rethrow();
 }
 
-void FrameDisplay::refresh(endstone::Server &server, SceneBlocks &blocks, AnimatedSkins &skins,
+void FrameDisplay::refresh(DisplayPlayers &players, SceneBlocks &blocks, AnimatedSkins &skins,
                            ActorId &nextActor)
 {
     ++mTick;
@@ -346,11 +416,13 @@ void FrameDisplay::refresh(endstone::Server &server, SceneBlocks &blocks, Animat
         return;
     }
     const auto round = blocks.beginRound(active > 1);
-    for (const auto *player : server.getOnlinePlayers()) {
+    Cleanup refresh;
+    for (const auto *player : players.online()) {
         if (const auto it = mViewers.find(player->getAddress()); it != mViewers.end() && ready(it->second)) {
-            refreshAudience(*player, it->second, blocks, skins, nextActor);
+            refresh.attempt([&] { refreshAudience(*player, it->second, blocks, skins, nextActor); });
         }
     }
+    refresh.rethrow();
 }
 
 void FrameDisplay::unload(std::string_view dimension, ChunkPos chunk)
@@ -362,6 +434,7 @@ void FrameDisplay::unload(std::string_view dimension, ChunkPos chunk)
         for (auto &[pos, entry] : audience.frames) {
             if (chunkPosition(pos) == chunk) {
                 entry.unloaded = true;
+                audience.selection.invalidate();
             }
         }
     }

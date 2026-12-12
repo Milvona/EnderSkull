@@ -20,7 +20,8 @@ class WearAudience {
     void forgetPlayer(const endstone::Player &player);
     void observe(protocol::PacketId id, const endstone::SocketAddress &address, std::string_view payload);
 
-    [[nodiscard]] bool sees(const endstone::SocketAddress &address, std::uint64_t runtime) const;
+    using KnownPlayers = std::unordered_set<std::uint64_t>;
+    [[nodiscard]] const KnownPlayers *known(const endstone::SocketAddress &address) const;
     [[nodiscard]] EquipmentChanges::Ids takeEquipmentChanges()
     {
         return mEquipment.take();
@@ -32,7 +33,7 @@ class WearAudience {
 
     EquipmentChanges mEquipment;
     std::unordered_map<ActorId, std::uint64_t> mIds;
-    std::unordered_map<endstone::SocketAddress, std::unordered_set<std::uint64_t>> mViewers;
+    std::unordered_map<endstone::SocketAddress, KnownPlayers> mViewers;
 };
 
 }  // namespace enderskull

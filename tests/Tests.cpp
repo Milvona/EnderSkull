@@ -636,15 +636,16 @@ void testJavaQueue()
         }
         return results.size() == 8;
     });
-    require(loads == 8 && std::get<JavaSkin>(results.front().result).player_name == "Notch",
+    require(loads == 8 && std::get<JavaSkin>(*results.front().result).player_name == "Notch",
             "identical queued requests resolved once");
+    const auto cached = results.front().result;
     require(worker.submit(first), "repeat Java request");
     results.clear();
     waitFor([&] {
         results = worker.takeCompleted();
         return !results.empty();
     });
-    require(std::holds_alternative<JavaSkin>(results.front().result) && loads == 8, "repeat hits cache");
+    require(results.front().result == cached && loads == 8, "cache hits share the immutable decoded texture");
 
     std::atomic<bool> started = false;
     std::atomic<bool> stopped = false;
@@ -1345,7 +1346,9 @@ void testWear()
             "RemoveActor is signed unique ID, not a MovePlayer runtime ID");
 
     WearView view;
-    WearTargets targets{{333, {1, *pose, "skin"}}};  // Never address the real player's runtime ID.
+    WearTarget source{1, *pose, std::make_shared<const std::string>("skin")};
+    WearTargets targets;
+    targets.add(333, source);  // Never address the real player's runtime ID.
     std::vector<std::pair<char, ActorId>> events;
     auto next = id;
     const auto run = [&](std::uint64_t tick, std::uint64_t viewer = 334) {
@@ -1367,22 +1370,29 @@ void testWear()
     require(events.empty() && next == id, "no wearer spawn");
     run(1);
     run(4);
-    targets.begin()->second.pose.pitch = -11.0F;  // Rotate without walking, before the reveal.
+    source.pose.pitch = -11.0F;  // Rotate without walking, before the reveal.
     run(5);
     run(21);
     run(31);
     run(32);
-    targets.begin()->second.pose.origin.x += 0.25F;
+    source.pose.origin.x += 0.25F;
     run(33);
-    targets.begin()->second.pose.origin.x += 10.0F;
+    source.pose.origin.x += 10.0F;
     run(34);
-    ++targets.begin()->second.revision;
+    ++source.revision;
     run(35);  // Equip a different head before the previous skin warms up.
-    targets.clear();
+    targets = {};
     run(65);
     const decltype(events) wanted{{'s', id}, {'m', id},     {'r', id},     {'a', id},     {'m', id},
                                   {'x', id}, {'s', id + 1}, {'x', id + 1}, {'s', id + 2}, {'x', id + 2}};
     require(events == wanted, "idle, look, reveal, teleport rebuild, swap and unequip cancel old packets");
+    for (const auto owner : {9, 8, 7, 7, 6, 5, 4, 3, 2, 1}) {
+        targets.add(owner, source);
+    }
+    require(targets.full() && targets.find(7) == &source && !targets.find(1) &&
+                targets.entries()[0].first == 2 &&
+                std::ranges::is_sorted(targets.entries(), {}, &WearTargets::Entry::first),
+            "bounded wear targets keep the first eight unique eligible owners sorted without owning skins");
 }
 
 void testView()

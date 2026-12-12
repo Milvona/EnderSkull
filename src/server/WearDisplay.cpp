@@ -1,10 +1,11 @@
 #include "commands/Messages.h"
 #include "display/AnimatedSkins.h"
+#include "display/SceneSafety.h"
 #include "display/Wear.h"
 #include "platform/Crypto.h"
+#include "server/DisplayPlayers.h"
 #include "server/Plugin.h"
 #include "server/SceneBlocks.h"
-#include "server/SceneSafety.h"
 #include "server/ServerAccess.h"
 
 #include <utility>
@@ -15,7 +16,6 @@ namespace {
 
 constexpr int kRadius = 24;
 constexpr std::uint64_t kWearReconcileTicks = 20;
-constexpr std::size_t kWearViewLimit = 8;
 
 }  // namespace
 
@@ -27,11 +27,7 @@ void EnderSkullPlugin::readHelmet(const endstone::Player &player, HelmetWear &st
 
 void EnderSkullPlugin::removeWear(const endstone::Player &player, const WearActor &actor)
 {
-    Cleanup cleanup;
-    for (const auto &packet : protocol::despawnAvatar(actor.uuid, actor.id)) {
-        cleanup.attempt([&] { send(player, packet); });
-    }
-    cleanup.rethrow();
+    sendDespawn(actor.uuid, actor.id, [&](const auto &packet) { send(player, packet); });
 }
 
 void EnderSkullPlugin::clearWear(const endstone::Player &player, Viewer &state)
@@ -41,7 +37,7 @@ void EnderSkullPlugin::clearWear(const endstone::Player &player, Viewer &state)
     cleanup.rethrow();
 }
 
-void EnderSkullPlugin::refreshWear(AnimatedSkins &skins)
+void EnderSkullPlugin::refreshWear(DisplayPlayers &audience, AnimatedSkins &skins)
 {
     ++mWearTick;
     const bool reconcile = mWearTick % kWearReconcileTicks == 0;
@@ -51,13 +47,12 @@ void EnderSkullPlugin::refreshWear(AnimatedSkins &skins)
     }
     const bool previously_worn = std::exchange(mHadWorn, false);
     try {
-        const auto players = getServer().getOnlinePlayers();
+        const auto players = audience.online();
         struct Target {
             std::uint64_t id;
             endstone::SocketAddress address;
             std::string dimension;
             Point feet;
-            AnimatedSkins::Visual skin;
             WearTarget wear;
         };
         std::vector<Target> active;
@@ -89,8 +84,7 @@ void EnderSkullPlugin::refreshWear(AnimatedSkins &skins)
                                   address,
                                   dimensionKey(owner->getDimension()),
                                   feet,
-                                  helmet.visual(),  // Keep the wire alive across nested packet callbacks.
-                                  {helmet.revision(), *pose, *helmet.visual()}});
+                                  {helmet.revision(), *pose, helmet.visual()}});
             }
         }
         if (!previously_worn && !mHadWorn) {
@@ -108,27 +102,27 @@ void EnderSkullPlugin::refreshWear(AnimatedSkins &skins)
             const auto address = viewer->getAddress();
             const auto viewer_id = viewer->getRuntimeId();
             WearTargets targets;
-            for (const auto &target : active) {
-                // No wearer or same-connection split-screen recipient ever gets this fake actor.
-                if (!otherWearClient(viewer_id, target.id, target.address == address) ||
-                    target.dimension != dimension ||
-                    distanceSquared(position, target.feet) > kRadius * kRadius ||
-                    !mWearAudience.sees(address, target.id)) {
-                    continue;
-                }
-                targets.emplace(target.id, target.wear);
-                if (targets.size() == kWearViewLimit) {
-                    break;
+            if (const auto *known = mWearAudience.known(address)) {
+                for (const auto &target : active) {
+                    // No wearer or same-connection split-screen recipient ever gets this fake actor.
+                    if (!otherWearClient(viewer_id, target.id, target.address == address) ||
+                        target.dimension != dimension ||
+                        distanceSquared(position, target.feet) > kRadius * kRadius ||
+                        !known->contains(target.id)) {
+                        continue;
+                    }
+                    targets.add(target.id, target.wear);
+                    if (targets.full()) {
+                        break;
+                    }
                 }
             }
             it->second.wear.refresh(
                 viewer_id, targets, mNextActor, mWearTick,
                 [&](ActorId id, const WearTarget &target) {
                     const WearActor actor{randomActorUuid(), id};
-                    for (const auto &packet :
-                         protocol::spawnWornPersona(actor.uuid, id, target.pose, target.skin)) {
-                        send(*viewer, packet);
-                    }
+                    sendSpawn(actor.uuid, id, skins.spawns.worn(actor.uuid, id, target.pose, target.skin),
+                              [&](const auto &packet) { send(*viewer, packet); });
                     return actor;
                 },
                 [&](ActorId id, const WearPose &pose) { send(*viewer, protocol::moveWornPersona(id, pose)); },

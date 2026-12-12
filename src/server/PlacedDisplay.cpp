@@ -1,11 +1,11 @@
 #include "appearance/BedrockModel.h"
 #include "commands/Messages.h"
 #include "display/AnimatedSkins.h"
+#include "display/SceneSafety.h"
 #include "platform/Crypto.h"
 #include "protocol/Packets.h"
 #include "server/Plugin.h"
 #include "server/SceneBlocks.h"
-#include "server/SceneSafety.h"
 #include "server/ServerAccess.h"
 #include "world/Head.h"
 
@@ -30,11 +30,7 @@ void removeHeadActor(const endstone::Player &viewer, const HeadActor &actor)
         send(viewer, protocol::remove(actor.id));
         return;
     }
-    Cleanup cleanup;
-    for (const auto &packet : protocol::despawnAvatar(*actor.list_entry, actor.id)) {
-        cleanup.attempt([&] { send(viewer, packet); });
-    }
-    cleanup.rethrow();
+    sendDespawn(*actor.list_entry, actor.id, [&](const auto &packet) { send(viewer, packet); });
 }
 
 }  // namespace
@@ -45,7 +41,7 @@ struct EnderSkullPlugin::PlacedSkins {
     }
 
     AnimatedSkins animated;
-    std::map<std::string, std::optional<std::string>, std::less<>> stored;
+    std::map<std::string, AnimatedSkins::Visual, std::less<>> stored;
     std::map<std::string, std::optional<HeadModel>, std::less<>> models;
 };
 
@@ -114,7 +110,8 @@ void EnderSkullPlugin::commitPending()
 void EnderSkullPlugin::refresh()
 {
     ++mFrame;
-    try {
+    Cleanup scenes;
+    scenes.attempt([&] {
         if (!mAvatarRejoins.empty()) {
             const auto now = Clock::now();
             std::erase_if(mAvatarRejoins, [&](const auto &entry) {
@@ -125,10 +122,9 @@ void EnderSkullPlugin::refresh()
                 return true;
             });
         }
-        deliverJava();
-        deliverBedrock();
-        commitPending();
         const auto players = getServer().getOnlinePlayers();
+        deliverLookups(players);
+        commitPending();
         const auto round = mSceneBlocks.beginRound(players.size() > 1);
         PlacedSkins skins(*mStore);
         for (auto *player : players) {
@@ -138,14 +134,12 @@ void EnderSkullPlugin::refresh()
             }
             const auto version = player->getGameVersion();
             if (protocol::supports(version)) {
-                refreshAvatar(*player, it->second);
-                refreshViewer(*player, it->second, version, skins);
+                scenes.attempt([&] { refreshAvatar(*player, it->second); });
+                scenes.attempt([&] { refreshViewer(*player, it->second, version, skins); });
             }
         }
-    }
-    catch (const std::exception &error) {
-        getLogger().error(msg::kRefreshFailed.get(serverLanguage(getServer()), error.what()));
-    }
+    });
+    reportRefresh(scenes);
 }
 
 void EnderSkullPlugin::refreshViewer(const endstone::Player &player, Viewer &state, std::string_view version,
@@ -166,6 +160,7 @@ void EnderSkullPlugin::refreshViewer(const endstone::Player &player, Viewer &sta
             return mSceneBlocks.read(dimension, state.dimension, pos).kind == BlockKind::Head;
         });
 
+    const auto transmit = [&](const auto &packet) { send(player, packet); };
     bool large_spawned = false;  // Stagger visual snapshots when a viewer enters range.
     state.view.refresh(
         nearby, mNextActor, mFrame,
@@ -184,11 +179,10 @@ void EnderSkullPlugin::refreshViewer(const endstone::Player &player, Viewer &sta
                     return std::nullopt;
                 }
                 const auto uuid = randomActorUuid();
-                for (const auto &packet :
-                     protocol::spawnModel(uuid, actor, modelPosition(pos, head.facing), head.facing.yaw,
-                                          head.skin_key, *entry->second, version)) {
-                    send(player, packet);
-                }
+                sendSpawn(uuid, actor,
+                          protocol::spawnModel(uuid, actor, modelPosition(pos, head.facing), head.facing.yaw,
+                                               head.skin_key, *entry->second, version),
+                          transmit);
                 large_spawned = true;
                 return HeadActor{actor, mFrame + 2, uuid};
             }
@@ -200,30 +194,28 @@ void EnderSkullPlugin::refreshViewer(const endstone::Player &player, Viewer &sta
                                                   ? std::string_view(*stored->second)
                                                   : std::string_view{})
                          : AnimatedSkins::Visual{};
-            const auto storedSkin = [&]() -> const std::optional<std::string> & {
+            const auto storedSkin = [&]() -> const AnimatedSkins::Visual & {
                 const auto [entry, inserted] = skins.stored.try_emplace(head.skin_key);
                 if (inserted) {
-                    entry->second =
+                    auto wire =
                         persona ? mStore->loadPersona(head.skin_key) : mStore->loadSkin(head.skin_key);
+                    if (wire) {
+                        entry->second = std::make_shared<const std::string>(std::move(*wire));
+                    }
                 }
                 return entry->second;
             };
             if (persona || animatedSkin) {
-                const auto *visual = animatedSkin.get();
-                if (!animated) {
-                    const auto &saved = storedSkin();
-                    visual = saved ? &*saved : nullptr;
-                }
+                const auto &visual = animated ? animatedSkin : storedSkin();
                 if (!visual) {
                     return std::nullopt;
                 }
                 const auto mode =
                     animated ? protocol::PersonaPlacement::Animated : protocol::PersonaPlacement::Masked;
                 const auto uuid = randomActorUuid();
-                for (const auto &packet :
-                     protocol::spawnPlacedPersona(uuid, actor, pos, head.facing, *visual, mode)) {
-                    send(player, packet);
-                }
+                sendSpawn(uuid, actor,
+                          skins.animated.spawns.placed(uuid, actor, pos, head.facing, visual, mode),
+                          transmit);
                 large_spawned = true;
                 const auto reveal = mFrame + kAnimatedHeadRevealFrames;
                 return HeadActor{actor, reveal, uuid, animated ? reveal + 2 : 0};
@@ -233,10 +225,10 @@ void EnderSkullPlugin::refreshViewer(const endstone::Player &player, Viewer &sta
                 return std::nullopt;
             }
             const auto uuid = randomActorUuid();
-            for (const auto &packet : protocol::spawn(uuid, actor, modelPosition(pos, head.facing),
-                                                      head.facing.yaw, head.skin_key, *legacy, version)) {
-                send(player, packet);
-            }
+            sendSpawn(uuid, actor,
+                      protocol::spawn(uuid, actor, modelPosition(pos, head.facing), head.facing.yaw,
+                                      head.skin_key, *legacy, version),
+                      transmit);
             return HeadActor{actor, mFrame + 1, {}};
         },
         [&](ActorId actor) { send(player, protocol::reveal(actor)); },

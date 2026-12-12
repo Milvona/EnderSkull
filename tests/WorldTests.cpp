@@ -1,6 +1,6 @@
 #include "display/AnimatedSkins.h"
+#include "display/SceneSafety.h"
 #include "display/Wear.h"
-#include "server/SceneSafety.h"
 #include "storage/Store.h"
 #include "world/BlockRound.h"
 #include "world/PendingHeads.h"

@@ -829,8 +829,20 @@ void Trace::emit(Event event)
 
 void Trace::nextTick()
 {
-    ++tick_;
-    std::erase_if(early_, [&](const Event &event) { return tick_ - event.tick > kEarlyTicks; });
+    advanceTo(tick_ + 1);
+}
+
+void Trace::advanceTo(std::uint64_t tick)
+{
+    tick_ = tick;
+    if (!early_.empty() && tick_ - early_.front().tick > kEarlyTicks) {
+        std::erase_if(early_, [&](const Event &event) { return tick_ - event.tick > kEarlyTicks; });
+    }
+}
+
+std::uint64_t Trace::nextExpiry() const noexcept
+{
+    return early_.empty() ? std::numeric_limits<std::uint64_t>::max() : early_.front().tick + kEarlyTicks + 1;
 }
 
 void Trace::resetView()

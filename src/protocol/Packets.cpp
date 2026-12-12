@@ -6,6 +6,7 @@
 #include "display/Wear.h"
 #include "head_mask_config.h"
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <concepts>
@@ -65,6 +66,10 @@ constexpr std::string_view kGeometry = R"json({
 
 class Writer {
   public:
+    void reserve(std::size_t bytes)
+    {
+        data_.reserve(bytes);
+    }
     void byte(std::uint8_t value)
     {
         data_.push_back(std::bit_cast<char>(value));
@@ -252,24 +257,42 @@ Packet addPlayer(const ActorUuid &uuid, ActorId actor, Point position, float yaw
     return std::move(add).finish(PacketId::AddPlayer);
 }
 
-template <typename WriteSkin>
-Packet listPlayer(const ActorUuid &uuid, ActorId actor, std::string_view label, WriteSkin write_skin)
+void writeListIdentity(Writer &out, const ActorUuid &uuid, ActorId actor)
 {
-    Writer out;
     out.varUInt(1);  // One entry
     out.varUInt(1);  // Add variant
     out.byte(0);     // Add action
     out.uuid(uuid);
     out.varInt(actor);
+}
+
+template <typename WriteSkin> Packet finishList(Writer &out, std::string_view label, WriteSkin writeSkin)
+{
     out.blob(label);
     out.blob({});  // XUID
     out.blob({});  // PlayFab ID
     out.blob({});  // Platform online ID
     out.littleEndian(kUnknownPlatform);
-    write_skin(out);
+    writeSkin(out);
     out.zeros(3);  // Is teacher, host, sub-client
     out.littleEndian(kPlayerListColor);
     return std::move(out).finish(PacketId::PlayerList);
+}
+
+template <typename WriteSkin>
+Packet listPlayer(const ActorUuid &uuid, ActorId actor, std::string_view label, WriteSkin writeSkin)
+{
+    Writer out;
+    writeListIdentity(out, uuid, actor);
+    return finishList(out, label, writeSkin);
+}
+
+Packet addPlaced(const ActorUuid &uuid, ActorId actor, BlockPos pos, Facing facing, PersonaPlacement mode)
+{
+    const bool animated = mode == PersonaPlacement::Animated;
+    const auto origin = animated ? animatedPersonaPosition(pos, facing) : personaPosition(pos, facing);
+    return addPlayer(uuid, actor, origin, facing.yaw, animated ? kAnimatedPersonaScale : kPlacedHeadScale,
+                     animated ? 0 : kPlacedHeadMark);
 }
 
 void writeAvatarSkin(Writer &out, const AvatarAppearance &appearance, std::string_view id = {})
@@ -349,11 +372,8 @@ std::optional<std::string> serializeClassicSkin(std::string_view key, std::strin
 std::array<Packet, 2> spawnPlacedPersona(const ActorUuid &uuid, ActorId actor, BlockPos pos, Facing facing,
                                          std::string_view serialized_skin, PersonaPlacement mode)
 {
-    const bool animated = mode == PersonaPlacement::Animated;
-    const auto origin = animated ? animatedPersonaPosition(pos, facing) : personaPosition(pos, facing);
     return {listPlayer(uuid, actor, {}, [&](Writer &out) { out.raw(serialized_skin); }),
-            addPlayer(uuid, actor, origin, facing.yaw, animated ? kAnimatedPersonaScale : kPlacedHeadScale,
-                      animated ? 0 : kPlacedHeadMark)};
+            addPlaced(uuid, actor, pos, facing, mode)};
 }
 
 std::array<Packet, 2> spawnWornPersona(const ActorUuid &uuid, ActorId actor, const WearPose &pose,
@@ -361,6 +381,46 @@ std::array<Packet, 2> spawnWornPersona(const ActorUuid &uuid, ActorId actor, con
 {
     return {listPlayer(uuid, actor, {}, [&](Writer &out) { out.raw(serialized_skin); }),
             addPlayer(uuid, actor, pose.origin, pose.yaw, scale, 0, pose.pitch)};
+}
+
+std::shared_ptr<const Packet> SpawnBatch::list(const ActorUuid &uuid, ActorId actor, const Skin &skin)
+{
+    if (!skin || skin->empty() || skin->size() > kMaxStoredPersona) {
+        throw std::invalid_argument("Missing or oversized PlayerList skin");
+    }
+    Writer header;
+    header.reserve(32);
+    writeListIdentity(header, uuid, actor);
+    const auto prefix = std::move(header).finish();
+    for (auto &slot : mSlots) {
+        if (slot.prefix == prefix.size() && slot.packet.use_count() == 1 && slot.skin.lock() == skin) {
+            std::ranges::copy(prefix, slot.packet->payload.begin());
+            return slot.packet;
+        }
+    }
+
+    Writer out;
+    out.reserve(64 + skin->size());
+    out.raw(prefix);
+    auto packet = std::make_shared<Packet>(finishList(out, {}, [&](Writer &body) { body.raw(*skin); }));
+    // Bound cached payloads to four small slots and one large Persona, independent of viewer count.
+    const auto small = mSlots.size() - 1;
+    const auto index = skin->size() > 256 * 1024 ? small : mNext++ % small;
+    mSlots[index] = Slot{skin, packet, prefix.size()};
+    ++mBuilds;
+    return packet;
+}
+
+PreparedSpawn SpawnBatch::worn(const ActorUuid &uuid, ActorId actor, const WearPose &pose, const Skin &skin)
+{
+    return {list(uuid, actor, skin),
+            addPlayer(uuid, actor, pose.origin, pose.yaw, kAnimatedPersonaScale, 0, pose.pitch)};
+}
+
+PreparedSpawn SpawnBatch::placed(const ActorUuid &uuid, ActorId actor, BlockPos pos, Facing facing,
+                                 const Skin &skin, PersonaPlacement mode)
+{
+    return {list(uuid, actor, skin), addPlaced(uuid, actor, pos, facing, mode)};
 }
 
 Packet moveWornPersona(ActorId actor, const WearPose &pose)

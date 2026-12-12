@@ -7,6 +7,7 @@
 #include <exception>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -20,11 +21,12 @@ template <typename Provider> class LookupWorker {
   public:
     using Key = typename Provider::Key;
     using Result = typename Provider::Result;
+    using Snapshot = std::shared_ptr<const Result>;
     using Load = std::function<Result(const Key &, std::stop_token)>;
 
     struct Completion {
         Key key;
-        Result result;
+        Snapshot result;
     };
 
     explicit LookupWorker(Load load = Provider::load)
@@ -72,7 +74,7 @@ template <typename Provider> class LookupWorker {
     void run(std::stop_token stop, const Load &load)
     {
         struct Cached {
-            Result result;
+            Snapshot result;
             Clock::time_point expires;
         };
         std::map<Key, Cached> cache;
@@ -86,16 +88,16 @@ template <typename Provider> class LookupWorker {
             lock.unlock();
 
             const auto now = Clock::now();
-            Result result = Provider::unavailable;
+            Snapshot result;
             if (const auto it = cache.find(key); it != cache.end() && it->second.expires > now) {
                 result = it->second.result;
             }
             else if (now - queued_at < Provider::queue_age) {
                 try {
-                    result = load(key, stop);
+                    result = std::make_shared<const Result>(load(key, stop));
                 }
-                catch (const std::exception &) {
-                    result = Provider::unavailable;
+                catch (...) {
+                    result = std::make_shared<const Result>(Provider::unavailable);
                 }
                 if (stop.stop_requested()) {
                     return;
@@ -105,7 +107,10 @@ template <typename Provider> class LookupWorker {
                         cache, {}, [](const auto &entry) { return entry.second.expires; });
                     cache.erase(oldest);
                 }
-                cache.insert_or_assign(key, Cached{result, Clock::now() + Provider::lifetime(key, result)});
+                cache.insert_or_assign(key, Cached{result, Clock::now() + Provider::lifetime(key, *result)});
+            }
+            else {
+                result = std::make_shared<const Result>(Provider::unavailable);
             }
 
             lock.lock();

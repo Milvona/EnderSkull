@@ -77,8 +77,10 @@ configure_file(pack/head_mask_config.h.in generated/head_mask_config.h @ONLY)
 add_library(enderskull_core STATIC
     src/appearance/Appearance.cpp
     src/appearance/BedrockModel.cpp
+    src/commands/LookupBatch.cpp
     src/display/AnimatedSkins.cpp
     src/display/StandMotion.cpp
+    src/display/StandView.cpp
     src/lookup/BedrockLookup.cpp
     src/lookup/JavaSkin.cpp
     src/platform/Crypto.cpp
@@ -163,10 +165,16 @@ if(BUILD_TESTING)
     add_test(NAME enderskull.stand_wire COMMAND enderskull_stand_tests wire)
     add_test(NAME enderskull.stand_lifecycle COMMAND enderskull_stand_tests lifecycle)
     add_test(NAME enderskull.stand_overlay COMMAND enderskull_stand_tests overlay)
+    add_test(NAME enderskull.stand_schedule COMMAND enderskull_stand_tests schedule)
     add_test(NAME enderskull.stand_motion_reference COMMAND enderskull_stand_tests motion)
     add_test(NAME enderskull.stand_calibration COMMAND enderskull_stand_tests fit)
     add_test(NAME enderskull.stand_2225_golden COMMAND enderskull_stand_tests golden
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
+
+    enderskull_core_executable(enderskull_refresh_tests tests/RefreshTests.cpp)
+    foreach(case frame_selection lookup_batch spawn_batch spawn_rollback)
+        add_test(NAME enderskull.${case} COMMAND enderskull_refresh_tests ${case})
+    endforeach()
 
     enderskull_core_executable(enderskull_world_tests tests/WorldTests.cpp)
     foreach(case block_round head_batch animated_cache cleanup)

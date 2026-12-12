@@ -1,5 +1,7 @@
 #pragma once
 
+#include "protocol/Packets.h"
+
 #include <cstddef>
 #include <functional>
 #include <map>
@@ -24,6 +26,8 @@ class AnimatedSkins {
     explicit AnimatedSkins(Load load, std::size_t maxEntries = 128, std::size_t maxBytes = 16 * 1024 * 1024);
 
     [[nodiscard]] Visual get(std::string_view key, std::string_view storedPersona = {});
+
+    protocol::SpawnBatch spawns;
 
   private:
     Load mLoad;

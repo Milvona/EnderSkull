@@ -1,3 +1,4 @@
+#include "commands/LookupBatch.h"
 #include "commands/Messages.h"
 #include "server/Plugin.h"
 #include "server/ServerAccess.h"
@@ -6,46 +7,6 @@
 #include <utility>
 
 namespace enderskull {
-
-namespace {
-
-msg::Text javaErrorText(JavaError error)
-{
-    switch (error) {
-    case JavaError::UnknownPlayer:
-        return msg::kJavaPlayerNotFound;
-    case JavaError::NoSkin:
-        return msg::kJavaNoSkin;
-    case JavaError::MissingTexture:
-        return msg::kJavaTextureNotFound;
-    case JavaError::InvalidTexture:
-        return msg::kJavaInvalidTexture;
-    case JavaError::Unavailable:
-        return msg::kMojangUnavailable;
-    }
-    return msg::kJavaLookupFailed;
-}
-
-msg::Text bedrockErrorText(BedrockError error)
-{
-    switch (error) {
-    case BedrockError::InvalidGamertag:
-        return msg::kInvalidGamertag;
-    case BedrockError::UnknownGamertag:
-        return msg::kUnknownGamertag;
-    case BedrockError::NoModel:
-        return msg::kNoModel;
-    case BedrockError::UnsupportedModel:
-        return msg::kUnsupportedModel;
-    case BedrockError::ResolverUnavailable:
-        return msg::kXboxUnavailable;
-    case BedrockError::ModelUnavailable:
-        return msg::kModelUnavailable;
-    }
-    return msg::kBedrockLookupFailed;
-}
-
-}  // namespace
 
 bool EnderSkullPlugin::onCommand(endstone::CommandSender &sender, const endstone::Command &,
                                  const std::vector<std::string> &args)
@@ -139,46 +100,6 @@ void EnderSkullPlugin::requestBedrock(endstone::Player &player, const std::strin
     reply(player, msg::kBedrockSearching);
 }
 
-void EnderSkullPlugin::deliverBedrock()
-{
-    if (!mBedrock) {
-        return;
-    }
-    const auto completed = mBedrock->takeCompleted();
-    if (completed.empty()) {
-        return;
-    }
-    for (auto *player : getServer().getOnlinePlayers()) {
-        const auto viewer = mViewers.find(player->getUniqueId());
-        if (viewer == mViewers.end() || !viewer->second.bedrock_request) {
-            continue;
-        }
-        auto &request = viewer->second.bedrock_request;
-        const auto result = std::ranges::find(completed, request->key, &BedrockWorker::Completion::key);
-        if (result == completed.end()) {
-            continue;
-        }
-        auto name = std::move(request->display_name);
-        request.reset();
-        try {
-            if (const auto *model = std::get_if<HeadModel>(&result->result)) {
-                if (const auto id = mStore->saveModel(*model)) {
-                    giveHeadItem(*player, *id, msg::kPlayerHead.get(serverLanguage(getServer()), name));
-                }
-                else {
-                    replyError(*player, msg::kModelSaveFailed);
-                }
-            }
-            else {
-                replyError(*player, bedrockErrorText(std::get<BedrockError>(result->result)));
-            }
-        }
-        catch (const std::exception &error) {
-            reportCreateError(*player, error);
-        }
-    }
-}
-
 void EnderSkullPlugin::requestJava(endstone::Player &player, JavaSource source, std::string_view value)
 {
     auto key = makeJavaKey(source, value);
@@ -206,40 +127,41 @@ void EnderSkullPlugin::requestJava(endstone::Player &player, JavaSource source, 
     reply(player, msg::kJavaSearching);
 }
 
-void EnderSkullPlugin::deliverJava()
+void EnderSkullPlugin::deliverLookups(std::span<endstone::Player *const> players)
 {
-    if (!mJava) {
+    LookupBatch<JavaWorker> java(mJava);
+    LookupBatch<BedrockWorker> bedrock(mBedrock);
+    if (java.empty() && bedrock.empty()) {
         return;
     }
-    const auto completed = mJava->takeCompleted();
-    if (completed.empty()) {
-        return;
-    }
-    for (auto *player : getServer().getOnlinePlayers()) {
-        const auto it = mViewers.find(player->getUniqueId());
-        if (it == mViewers.end() || !it->second.java_request) {
-            continue;
-        }
-        const auto result = std::ranges::find(completed, *it->second.java_request, &JavaCompletion::key);
-        if (result == completed.end()) {
-            continue;
-        }
-        it->second.java_request.reset();
-        try {
-            if (const auto *skin = std::get_if<JavaSkin>(&result->result)) {
-                const auto language = serverLanguage(getServer());
-                const auto title = skin->player_name.empty()
-                                       ? std::string(msg::kJavaTextureHead.get(language))
-                                       : msg::kPlayerHead.get(language, skin->player_name);
-                giveHead(*player, skin->texture, title);
+    const PrepareHead prepare{*mStore, serverLanguage(getServer())};
+    for (auto *player : players) {
+        const auto id = player->getUniqueId();
+        const auto deliver = [&](auto &batch, auto member) {
+            if (batch.empty()) {
+                return;
             }
-            else {
-                replyError(*player, javaErrorText(std::get<JavaError>(result->result)));
+            const auto viewer = mViewers.find(id);
+            if (viewer == mViewers.end()) {
+                return;
             }
-        }
-        catch (const std::exception &error) {
-            reportCreateError(*player, error);
-        }
+            try {
+                batch.deliver(viewer->second.*member, prepare,
+                              [&](const auto &request, const LookupOutcome &outcome) {
+                                  if (const auto *error = std::get_if<msg::Text>(&outcome)) {
+                                      replyError(*player, *error);
+                                      return;
+                                  }
+                                  const auto &head = std::get<LookupHead>(outcome);
+                                  giveHeadItem(*player, head.key, prepare.title(head, request));
+                              });
+            }
+            catch (const std::exception &error) {
+                reportCreateError(*player, error);
+            }
+        };
+        deliver(java, &Viewer::java_request);
+        deliver(bedrock, &Viewer::bedrock_request);
     }
 }
 

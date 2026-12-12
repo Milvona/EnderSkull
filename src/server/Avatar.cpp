@@ -1,8 +1,8 @@
 #include "commands/Messages.h"
+#include "display/SceneSafety.h"
 #include "platform/Crypto.h"
 #include "protocol/Packets.h"
 #include "server/Plugin.h"
-#include "server/SceneSafety.h"
 #include "server/ServerAccess.h"
 
 #include <algorithm>
@@ -138,11 +138,7 @@ void EnderSkullPlugin::removeAvatar(const endstone::Player &viewer, Viewer &stat
     }
     const auto old = *state.avatar;
     state.avatar.reset();
-    Cleanup cleanup;
-    for (const auto &packet : protocol::despawnAvatar(old.uuid, old.actor)) {
-        cleanup.attempt([&] { send(viewer, packet); });
-    }
-    cleanup.rethrow();
+    sendDespawn(old.uuid, old.actor, [&](const auto &packet) { send(viewer, packet); });
 }
 
 void EnderSkullPlugin::clearAvatar(const endstone::Player &viewer, Viewer &state)
@@ -212,13 +208,11 @@ void EnderSkullPlugin::showAvatar(endstone::Player &viewer, Viewer &state,
     const auto packets =
         protocol::spawnAvatar(uuid, actor, anchor.position, anchor.yaw, *appearance, ids, form);
     removeAvatar(viewer, state);
+    sendSpawn(uuid, actor, packets, [&](const auto &packet) { send(viewer, packet); });
     // Persona pieces load asynchronously on the client. Avoid immediately showing its fallback skin.
     const auto delay = form == AvatarForm::Head && appearance->persona ? kAnimatedHeadRevealFrames : 1;
     state.avatar.emplace(uuid, actor, Clock::now() + kAvatarLifetime, appearance, anchor, ids, form,
                          mFrame + delay);
-    for (const auto &packet : packets) {
-        send(viewer, packet);
-    }
     const auto language = serverLanguage(getServer());
     const auto detail = (form == AvatarForm::Head ? msg::kHeadOnly : msg::kFullBody).get(language);
     const auto skin_id = (ids == AvatarSkinIds::Original ? msg::kOriginalId : msg::kSeparateId).get(language);

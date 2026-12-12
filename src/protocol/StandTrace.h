@@ -154,6 +154,8 @@ class Trace {
     }
     void feed(int packet, std::string_view payload);
     void nextTick();
+    void advanceTo(std::uint64_t tick);
+    [[nodiscard]] std::uint64_t nextExpiry() const noexcept;
     void resetView();
     [[nodiscard]] Stats stats() const;
     [[nodiscard]] std::optional<StandSample> sample(std::uint64_t runtime) const;

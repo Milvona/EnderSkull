@@ -1,6 +1,7 @@
 #pragma once
 
 #include "appearance/Appearance.h"
+#include "commands/LookupBatch.h"
 #include "display/HeadView.h"
 #include "display/Wear.h"
 #include "lookup/BedrockLookup.h"
@@ -19,11 +20,14 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <unordered_map>
 
 namespace enderskull {
 
 class AnimatedSkins;
+class Cleanup;
+class DisplayPlayers;
 
 class EnderSkullPlugin : public endstone::Plugin {
   public:
@@ -61,11 +65,6 @@ class EnderSkullPlugin : public endstone::Plugin {
         bool give;
     };
 
-    struct BedrockRequest {
-        std::string key;
-        std::string display_name;
-    };
-
     struct Viewer {
         WearView wear;
         HelmetWear helmet;
@@ -92,11 +91,11 @@ class EnderSkullPlugin : public endstone::Plugin {
     void onRespawn(endstone::PlayerRespawnEvent &event);
     void resetViewer(const endstone::Player &player);
     void refreshDisplays();
+    void reportRefresh(const Cleanup &scenes);
     void reportCreateError(endstone::CommandSender &sender, const std::exception &error);
     void requestBedrock(endstone::Player &player, const std::string &name);
-    void deliverBedrock();
     void requestJava(endstone::Player &player, JavaSource source, std::string_view value);
-    void deliverJava();
+    void deliverLookups(std::span<endstone::Player *const> players);
     void giveBedrockHead(endstone::Player &player, const endstone::Player &source);
     void giveHead(endstone::Player &player, const Texture &texture, std::string_view title);
     void givePersonaHead(endstone::Player &player, const AvatarAppearance &appearance);
@@ -113,7 +112,7 @@ class EnderSkullPlugin : public endstone::Plugin {
     void readHelmet(const endstone::Player &player, HelmetWear &state, AnimatedSkins &skins);
     static void removeWear(const endstone::Player &player, const WearActor &actor);
     static void clearWear(const endstone::Player &player, Viewer &state);
-    void refreshWear(AnimatedSkins &skins);
+    void refreshWear(DisplayPlayers &players, AnimatedSkins &skins);
     void onPlace(endstone::BlockPlaceEvent &event);
     void onBreak(endstone::BlockBreakEvent &event);
     void commitPending();
