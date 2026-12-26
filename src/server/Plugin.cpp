@@ -28,8 +28,7 @@ void EnderSkullPlugin::onEnable()
     auto &server = getServer();
     const auto *level = server.getLevel();
     if (server.getProtocolVersion() != protocol::kVersion || !level) {
-        getLogger().warning(
-            msg::kWorldRequired.get(serverLanguage(server), protocol::kGameVersion, protocol::kVersion));
+        getLogger().warning(msg::kWorldRequired.get(serverLanguage(server), protocol::kVersion));
         return;
     }
 
@@ -257,8 +256,8 @@ ENDSTONE_PLUGIN("enderskull", "0.9.0", enderskull::EnderSkullPlugin)
     description = "EnderSkull: Bedrock / Java / Persona";
     command("sk")
         .description("Get player heads and preview Persona appearances")
-        // Bedrock 2225 resolves overlapping optional overloads too early. Dispatch a single grammar here.
-        .usages("/sk [mode_or_player: str] [value: str] [player: str]")
+        // Use one grammar to avoid ambiguous overloads. Message accepts unquoted URLs.
+        .usages("/sk [mode_or_player: str] [arguments: message]")
         .aliases("enderskull")
         .permissions("enderskull.use");
     permission("enderskull.use")

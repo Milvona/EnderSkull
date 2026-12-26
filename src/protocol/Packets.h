@@ -22,7 +22,6 @@ enum class AvatarForm {
 namespace enderskull::protocol {
 
 inline constexpr int kVersion = 2225;
-inline constexpr std::string_view kGameVersion = "26.60";
 inline constexpr std::string_view kSkinEngineVersion = "1.26.60";
 inline constexpr ActorId kFirstSyntheticActor = ActorId{1} << 61;
 
@@ -92,7 +91,6 @@ struct ActorMotion {
     std::uint64_t interpolation_ticks = 0;
 };
 
-[[nodiscard]] bool supports(std::string_view version) noexcept;
 [[nodiscard]] bool requiresHeadMaskPack(std::string_view payload);
 [[nodiscard]] std::array<Packet, 3> spawn(const ActorUuid &uuid, ActorId actor, Point position, float yaw,
                                           std::string_view skin_key, std::string_view rgba,

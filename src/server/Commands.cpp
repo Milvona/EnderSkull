@@ -1,5 +1,7 @@
+#include "commands/Arguments.h"
 #include "commands/LookupBatch.h"
 #include "commands/Messages.h"
+#include "protocol/Packets.h"
 #include "server/Plugin.h"
 #include "server/ServerAccess.h"
 #include "world/Head.h"
@@ -9,9 +11,9 @@
 namespace enderskull {
 
 bool EnderSkullPlugin::onCommand(endstone::CommandSender &sender, const endstone::Command &,
-                                 const std::vector<std::string> &args)
+                                 const std::vector<std::string> &params)
 {
-    const auto mode = args.empty() ? std::string_view{} : std::string_view(args.front());
+    const auto mode = params.empty() ? std::string_view{} : std::string_view(params.front());
     if (mode == "help") {
         sendUsage(sender);
         return true;
@@ -21,12 +23,20 @@ bool EnderSkullPlugin::onCommand(endstone::CommandSender &sender, const endstone
         replyError(sender, msg::kInGameOnly);
         return true;
     }
-    if (!mStore || !protocol::supports(player->getGameVersion())) {
-        replyError(sender, msg::kUnsupportedClient, protocol::kGameVersion);
+    if (!mStore) {
+        replyError(sender, msg::kWorldRequired, protocol::kVersion);
         return true;
     }
 
     try {
+        auto args = params;
+        if (params.size() == 2) {
+            args.pop_back();
+            if (!splitArguments(params.back(), args)) {
+                sendUsage(sender);
+                return true;
+            }
+        }
         if (mode == "avatar") {
             handleAvatar(*player, args);
             return true;

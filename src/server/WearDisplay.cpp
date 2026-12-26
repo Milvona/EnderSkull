@@ -92,8 +92,7 @@ void EnderSkullPlugin::refreshWear(DisplayPlayers &audience, AnimatedSkins &skin
         }
         for (const auto *viewer : players) {
             const auto it = mViewers.find(viewer->getUniqueId());
-            if (it == mViewers.end() || it->second.ready_frame > mFrame ||
-                !protocol::supports(viewer->getGameVersion())) {
+            if (it == mViewers.end() || it->second.ready_frame > mFrame) {
                 continue;
             }
             const auto here = viewer->getLocation();

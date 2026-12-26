@@ -133,10 +133,8 @@ void EnderSkullPlugin::refresh()
                 continue;
             }
             const auto version = player->getGameVersion();
-            if (protocol::supports(version)) {
-                scenes.attempt([&] { refreshAvatar(*player, it->second); });
-                scenes.attempt([&] { refreshViewer(*player, it->second, version, skins); });
-            }
+            scenes.attempt([&] { refreshAvatar(*player, it->second); });
+            scenes.attempt([&] { refreshViewer(*player, it->second, version, skins); });
         }
     });
     reportRefresh(scenes);

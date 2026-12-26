@@ -217,19 +217,6 @@ void writeAbilities(Writer &out, ActorId actor)
     out.real(0.1F);
 }
 
-}  // namespace
-
-bool supports(std::string_view version) noexcept
-{
-    if (version.starts_with("1.")) {
-        version.remove_prefix(2);
-    }
-    return version == kGameVersion ||
-           (version.starts_with(kGameVersion) && version[kGameVersion.size()] == '.');
-}
-
-namespace {
-
 Packet addPlayer(const ActorUuid &uuid, ActorId actor, Point position, float yaw, float scale,
                  std::int32_t mark = 0, float pitch = 0.0F)
 {

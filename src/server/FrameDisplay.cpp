@@ -70,7 +70,7 @@ void FrameDisplay::observe(endstone::PacketSendEvent &event, SceneBlocks &blocks
         return;
     }
     const auto *player = event.getPlayer();
-    if (!player || !protocol::supports(player->getGameVersion())) {
+    if (!player) {
         return;
     }
     const auto address = event.getAddress();
@@ -447,9 +447,6 @@ void FrameDisplay::forget(const endstone::Player &player)
 
 void FrameDisplay::join(const endstone::Player &player)
 {
-    if (!protocol::supports(player.getGameVersion())) {
-        return;
-    }
     const auto address = player.getAddress();
     auto it = mViewers.find(address);
     if (it == mViewers.end()) {

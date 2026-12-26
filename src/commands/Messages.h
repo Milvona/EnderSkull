@@ -66,8 +66,6 @@ inline constexpr Text kAvatarHelp[]{
 };
 
 inline constexpr Text kInGameOnly{"Run this command in-game.", "请在游戏内使用该指令。"};
-inline constexpr Format<std::string_view> kUnsupportedClient{"Only Bedrock {} is supported.",
-                                                             "当前仅支持 Bedrock {}。"};
 inline constexpr Text kClientNotReady{"Your client is not ready yet. Try again shortly.",
                                       "客户端尚未就绪，请稍后重试。"};
 inline constexpr Text kNoOnlinePlayer{"That Bedrock player is not online.", "找不到该在线 Bedrock 玩家。"};
@@ -161,9 +159,9 @@ inline constexpr Text kJavaBusy{"The Java lookup queue is full. Try again shortl
 inline constexpr Text kJavaSearching{"Looking up the Java skin…", "正在查询 Java 皮肤…"};
 inline constexpr Text kJavaTextureHead{"Java Texture Head", "Java 材质头颅"};
 
-inline constexpr Format<std::string_view, int> kWorldRequired{
-    "EnderSkull requires a loaded Bedrock {} world (protocol {}).",
-    "EnderSkull 需要已加载的 Bedrock {} 世界（协议 {}）。"};
+inline constexpr Format<int> kWorldRequired{
+    "EnderSkull requires a loaded world and protocol {}.",
+    "EnderSkull 需要已加载的世界和协议 {}。"};
 inline constexpr Text kOfflineEnabled{
     "Offline Bedrock lookup enabled (Geyser XUID resolution, Minecraft model).",
     "已开启离线 Bedrock 查询（Geyser 解析 XUID，Minecraft 提供模型）。"};

@@ -272,7 +272,7 @@ void testSpawnRollback()
     const ActorUuid uuid{1, 2, 3};
     const auto id = kFirstSyntheticActor;
     const auto normal = spawnWornPersona(uuid, id, {{1, 2, 3}, 10, 20}, "skin");
-    const auto legacy = spawn(uuid, id, {1, 2, 3}, 20, "key", std::string(64 * 64 * 4, 'a'), kGameVersion);
+    const auto legacy = spawn(uuid, id, {1, 2, 3}, 20, "key", std::string(64 * 64 * 4, 'a'), kSkinEngineVersion);
     const auto cleanup = despawnAvatar(uuid, id);
     const auto verify = [&](std::span<const Packet> packets, std::size_t failAt, bool added) {
         std::vector<Packet> sent;

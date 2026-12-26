@@ -409,10 +409,9 @@ class StandLab : public endstone::Plugin {
     void beginFit(const endstone::CommandSender &sender, std::uint64_t runtime, FitMode mode)
     {
         const auto players = getServer().getOnlinePlayers();
-        if (!active_.load(std::memory_order_relaxed) || players.size() != 1 ||
-            !protocol::supports(players.front()->getGameVersion())) {
+        if (!active_.load(std::memory_order_relaxed) || players.size() != 1) {
             message(sender,
-                    {"Start StandQA with one 26.60 client first.", "请先开始诊断并连接一台 26.60 客户端。"});
+                    {"Start StandQA with one client first.", "请先开始诊断并连接一台客户端。"});
             return;
         }
         const auto &player = *players.front();

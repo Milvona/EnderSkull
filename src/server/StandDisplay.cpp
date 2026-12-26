@@ -96,8 +96,7 @@ void StandDisplay::refresh(DisplayPlayers &players, AnimatedSkins &skins, ActorI
     if (active) {
         for (const auto *player : players.online()) {
             if (const auto it = mViewers.find(player->getAddress());
-                it != mViewers.end() && it->second.due(mTick) &&
-                protocol::supports(player->getGameVersion())) {
+                it != mViewers.end() && it->second.due(mTick)) {
                 refresh.attempt([&] { it->second.refresh(mTick, skins, nextActor, sender(player)); });
             }
         }
@@ -117,8 +116,7 @@ void StandDisplay::forget(const endstone::Player &player)
 void StandDisplay::join(const endstone::Player &player)
 {
     const auto address = player.getAddress();
-    if (!protocol::supports(player.getGameVersion()) || address.getHostname().empty() ||
-        address.getPort() == 0) {
+    if (address.getHostname().empty() || address.getPort() == 0) {
         return;
     }
     auto it = mViewers.find(address);

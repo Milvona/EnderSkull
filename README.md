@@ -2,7 +2,7 @@
 
 EnderSkull 是一个 Endstone 插件，可把 Bedrock 皮肤、Java 皮肤和 Persona 外观做成可放置的玩家头颅。完整皮肤的普通头颅和 Persona 头颅还可以戴在头盔槽、装备到盔甲架或放进物品展示框。
 
-**运行环境** · Windows x64 或 Linux x86-64 · Endstone 0.11.15 · Bedrock 1.26.60.6（协议 2225）
+**运行环境** · Windows x64 或 Linux x86-64 · Endstone 0.11.15 · Bedrock 协议 2225（实测 BDS 1.26.60.6），不限制客户端上报的小版本号
 
 ## 安装
 
@@ -19,7 +19,7 @@ EnderSkull 是一个 Endstone 插件，可把 Bedrock 皮肤、Java 皮肤和 Pe
 | `/sk` | 获取自己的 Bedrock 头颅 |
 | `/sk bedrock [Xbox 昵称]` | 获取指定玩家的 Bedrock 头颅。省略昵称时取自己的皮肤，离线查询需由服主开启 |
 | `/sk java <用户名>` | 获取 Java 玩家头颅，对方无需在线 |
-| `/sk texture <哈希或 Mojang URL>` | 从 `textures.minecraft.net` 的材质获取头颅 |
+| `/sk texture <哈希或 Mojang URL>` | 从 `textures.minecraft.net` 的材质获取头颅，URL 可直接粘贴，也可加双引号 |
 | `/sk help` | 查看自己有权限使用的指令，也可从服务端控制台执行 |
 
 从旧版升级时，把菜单、脚本或命令方块中的 `/ensk` 改为 `/sk`，参数照旧。长命令 `/enderskull` 仍可使用。`/sk <在线玩家名>` 是在线查询的简写，有空格的昵称请加双引号，例如 `/sk bedrock "Xbox Name"`。昵称与子命令重名时用完整的 `/sk bedrock <昵称>`。

@@ -225,8 +225,8 @@ class LookLab : public endstone::Plugin {
             return false;
         }
         const auto clients = getServer().getOnlinePlayers();
-        if (clients.size() != 1 || !protocol::supports(clients.front()->getGameVersion())) {
-            sender.sendErrorMessage("Look QA requires exactly one Bedrock 26.60 client.");
+        if (clients.size() != 1 || getServer().getProtocolVersion() != protocol::kVersion) {
+            sender.sendErrorMessage("Look QA requires exactly one connected client.");
             return true;
         }
         const auto &p = *clients.front();

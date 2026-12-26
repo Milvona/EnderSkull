@@ -1,5 +1,6 @@
 #include "appearance/Appearance.h"
 #include "appearance/BedrockModel.h"
+#include "commands/Arguments.h"
 #include "commands/Messages.h"
 #include "display/HeadView.h"
 #include "display/Wear.h"
@@ -58,6 +59,13 @@ void eraseHead(enderskull::Store &store, std::string_view dimension, BlockPos po
 
 void testMessages()
 {
+    std::vector<std::string> args{"avatar"};
+    require(enderskull::splitArguments(R"(head "Xbox Name")", args) && args.size() == 3 &&
+                args[1] == "head" && args[2] == "Xbox Name",
+            "preserve quoted avatar targets");
+    args = {"bedrock"};
+    require(!enderskull::splitArguments(R"("unfinished)", args), "reject unmatched quotes");
+
     namespace msg = enderskull::messages;
     using msg::Language;
 
@@ -199,9 +207,7 @@ void testPackets()
                 std::string("\xac\x02\x02\x00\x07\x07\x00\x5b\x07\x07\x00\0\0\0", 14),
             "reveal metadata");
     require(wire::remove(300).payload == "\xd8\x04", "signed unique ID removal");
-    require(wire::supports("1.26.60.5") && wire::supports("26.60") && !wire::supports("26.51") &&
-                !wire::supports("26.600"),
-            "client version gate");
+    require(wire::kVersion == 2225, "packet fixtures target protocol 2225");
 }
 
 void testStore()
@@ -300,6 +306,13 @@ void testJava()
 
     const auto hash = makeJavaKey(JavaSource::Texture, kFixtureHash);
     const auto official = "http://textures.minecraft.net/texture/" + std::string(kFixtureHash);
+    const auto url = "https://textures.minecraft.net/texture/" + std::string(kFixtureHash);
+    for (const auto &tail : {url, "\"" + url + "\""}) {
+        std::vector<std::string> args{"texture"};
+        require(enderskull::splitArguments(tail, args) && args.size() == 2 &&
+                    makeJavaKey(JavaSource::Texture, args[1]) == hash,
+                "quoted and unquoted texture URLs resolve to the same key");
+    }
     require(hash && makeJavaKey(JavaSource::Texture, official) == hash &&
                 makeJavaKey(JavaSource::Texture, "0123456789ABCDEF0123456789ABCDEF") == hash,
             "CDN URL and hex normalize to the same key");
