@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(EnderSkull VERSION 0.9.0 LANGUAGES C CXX)
+project(EnderSkull VERSION 1.0.0 LANGUAGES C CXX)
 
 string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" target_cpu)
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT target_cpu MATCHES "^(amd64|x86_64|x64)$")

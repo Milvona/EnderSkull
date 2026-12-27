@@ -3,6 +3,7 @@ name: Native builds
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
 
 permissions:
@@ -60,3 +61,28 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.plugin }}
           if-no-files-found: error
+
+  draft:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: native
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build Head Mask
+        shell: pwsh
+        run: ./pack/build-head-mask.ps1
+      - name: Prepare draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --pattern 'enderskull-*' --dir dist --merge
+          cd dist
+          sha256sum endstone_enderskull.dll endstone_enderskull.so EnderSkullHeadMask.mcpack
+          gh release create "$TAG" --draft --verify-tag --title "EnderSkull $TAG" \
+            endstone_enderskull.dll endstone_enderskull.so EnderSkullHeadMask.mcpack

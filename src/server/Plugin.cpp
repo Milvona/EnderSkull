@@ -251,7 +251,7 @@ void EnderSkullPlugin::resetViewer(const endstone::Player &player)
 
 }  // namespace enderskull
 
-ENDSTONE_PLUGIN("enderskull", "0.9.0", enderskull::EnderSkullPlugin)
+ENDSTONE_PLUGIN("enderskull", "1.0.0", enderskull::EnderSkullPlugin)
 {
     description = "EnderSkull: Bedrock / Java / Persona";
     command("sk")

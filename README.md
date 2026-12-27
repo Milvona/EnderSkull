@@ -13,14 +13,14 @@
 
 ## 快速开始
 
-1. 在 [GitHub Actions](https://github.com/Milvona/EnderSkull/actions/workflows/build.yml) 中打开一次成功的 `main` 构建，从 **Artifacts** 下载对应平台的压缩包并解压。
+1. 从 [Releases](https://github.com/Milvona/EnderSkull/releases/latest) 下载对应平台的插件文件。
 2. 停止服务器，将下表中的插件文件放入服务端的 `plugins/` 目录，然后启动服务器。
 3. 以 OP 身份进入游戏，使用经典皮肤，输入 `/sk`。选中收到的头颅，把它放在地面或墙上即可查看外观。
 
-| 平台 | 下载项 | 插件文件 |
-| --- | --- | --- |
-| Windows x64 | `enderskull-windows-x64` | `endstone_enderskull.dll` |
-| Linux x86-64 | `enderskull-linux-x86_64` | `endstone_enderskull.so` |
+| 平台 | 插件文件 |
+| --- | --- |
+| Windows x64 | `endstone_enderskull.dll` |
+| Linux x86-64 | `endstone_enderskull.so` |
 
 同一平台的插件支持 Bedrock 协议 **2225 和 2259**。请按 BDS 版本选择 [配套的 Endstone](docs/setup.md)。升级时保留 `plugins/enderskull/skulls.sqlite3`。
 

@@ -49,8 +49,8 @@ touch plugins/enderskull/bedrock-offline.enabled
 
 只有 `/sk avatar head` 需要这个资源包。普通头颅、全身预览和 Persona 头颅发放均可直接使用。
 
-1. 在项目根目录用 PowerShell 7 运行 `./pack/build-head-mask.ps1`。
-2. 停服，将 `dist/EnderSkullHeadMask.mcpack` 作为 ZIP 解压到 `resource_packs/EnderSkullHeadMask/`。确认该目录下直接包含 `manifest.json`。
+1. 从[同一版本的发布页](https://github.com/Milvona/EnderSkull/releases)下载 `EnderSkullHeadMask.mcpack`，或在项目根目录用 PowerShell 7 运行 `./pack/build-head-mask.ps1`。
+2. 停服，将下载的 `EnderSkullHeadMask.mcpack`（自行构建时位于 `dist/`） 作为 ZIP 解压到 `resource_packs/EnderSkullHeadMask/`。确认该目录下直接包含 `manifest.json`。
 3. 打开 `worlds/<世界名>/world_resource_packs.json`。如果已有其他资源包，将下面的对象加入现有数组。新文件可直接使用以下内容。
 
    ```json
