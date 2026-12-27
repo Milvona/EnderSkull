@@ -1,9 +1,11 @@
 # 开发检查与性能基准
 
-## 检查
+这些基准用于比较同一负载下的处理次数和耗时。它们不启动 BDS，无法直接预测服务器 TPS。
+
+## 运行回归测试
 
 1. 参照 [AGENTS.md](../AGENTS.md) 检查依赖方向和改动范围；C++ 用仓库的 `.clang-format` 检查，提交前运行 `git diff --check`。
-2. 按 [README](../README.md#从源码构建) 用 `windows-release`、`linux-release` 完成真实 Endstone SDK 编译和 CTest。默认不启动服务器。
+2. 按 [构建指南](build.md) 用 `windows-release`、`linux-release` 完成真实 Endstone SDK 编译和 CTest。默认不启动服务器。
 3. 只测 C++ 核心时，可在独立构建目录加 `-DENDERSKULL_BUILD_PLUGIN=OFF`，保持两个实验插件开关关闭。这会跳过下载 Endstone，现有协议 golden 夹具仍须通过。
 
 ## Release 基准
@@ -20,7 +22,7 @@ Linux / WSL 用 `linux-release`，运行 `./build/26.60-linux/enderskull_bench`�
 
 ### 本机对照
 
-Windows x64 与 Ubuntu 24.04（WSL）均使用 Release，表中为每组完整负载的五次中位数（毫秒）。次数按具体操作计，不是网络包数量。前六行是本轮新增对照，后三行保留上一轮的基准场景并重新测量。
+Windows x64 与 Ubuntu 24.04（WSL）均使用 Release，表中为每组完整负载的五次中位数（毫秒）。次数按具体操作计，不是网络包数量。
 
 | 场景与计数对象 | 处理次数（原 → 优化） | Windows ms | WSL ms |
 | --- | ---: | ---: | ---: |
@@ -40,4 +42,4 @@ Windows x64 与 Ubuntu 24.04（WSL）均使用 Release，表中为每组完整�
 - 穿戴只统计构建八个目标和查询的成本，不代表整个穿戴路径零分配。皮肤包体测试仍对每位观察者分别生成身份和 AddPlayer 包；`spawn_batch` 逐字节核对身份变化、变长编码、嵌套发送和旧编码器的一致性。既不合并收件人，也不减少网络流量。
 - Java 与离线 Bedrock 测试从已解码结果开始，使用真实 SQLite 内存库，统计含哈希校验或模型组装的保存调用，不是新增行数或磁盘写入次数。每批只对第一位有效收件人保存；网络、背包和客户端不在计时内。
 - 模拟世界的廉价内存查表反而快于共享缓存；不能用这个耗时推导 Endstone 原生读取时间。单观察者或轮外仍直接读取。皮肤读取使用内存 DB，事务测试使用临时文件和 SQLite 默认持久性，耗时受磁盘与系统缓存影响。
-- 本轮未启动服务端、未连接游戏客户端。实际 TPS、连续旋转展示框、冷客户端加载、切维度和双端穿戴的画面仍需在受控环境实测。
+- 实机测试的环境与观察结果见[验证范围](implementation.md#验证范围)。

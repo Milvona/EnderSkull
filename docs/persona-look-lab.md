@@ -1,10 +1,10 @@
 # Persona 转头实验
 
-这是一个默认不构建、只用于本地隔离服的 C++ 插件。它不改变 `/sk`、装备检测、旁观者同步、放置或存档，也不会替换真人的皮肤或相机。
+用 `lookqa` 在本地隔离服对比不同动画下的 Persona 头部转向。该实验插件默认不构建。它不改变 `/sk`、装备检测、旁观者同步、放置或存档，也不会替换真人的皮肤或相机。
 
 ## 编译与运行
 
-目标为 Endstone 0.11.15 和 Bedrock 1.26.60（协议 2225）。使用根目录所述的 Windows 或 Linux 工具链：
+实验插件允许协议 2225 和 2259。以下步骤用于复现 Endstone 0.11.15 和 Bedrock 1.26.60 上的实验。按[构建指南](build.md)准备工具链后，在项目根目录运行以下命令。
 
 ```powershell
 cmake --preset windows-release -DENDERSKULL_BUILD_LOOK_LAB=ON
@@ -12,7 +12,9 @@ cmake --build --preset windows-release
 ctest --preset windows-release
 ```
 
-Linux 将以上 preset 换为 `linux-release`。仅把对应产物 `build/26.60/endstone_enderskull_look_lab.dll` 或 `build/26.60-linux/endstone_enderskull_look_lab.so` 放到本地测试服的 `plugins`。用唯一一台原版 26.60 客户端，选好 Persona 后再连接；不安装额外资源包。以下命令仅接受服务端控制台执行：
+Linux 将以上 preset 换为 `linux-release`。仅把对应产物 `build/26.60/endstone_enderskull_look_lab.dll` 或 `build/26.60-linux/endstone_enderskull_look_lab.so` 放到本地测试服的 `plugins`。只连接一台版本匹配的原版客户端。连接前选好 Persona，无需额外资源包。
+
+## 控制台命令
 
 | 命令 | 用途 |
 | --- | --- |

@@ -1,8 +1,12 @@
-# 盔甲架穿戴：协议诊断与模型校准
+# 诊断盔甲架装备与校准头部位置
 
-适用于 **Endstone 0.11.15 / Bedrock 1.26.60（2225）**，默认不构建，也不会自动捕获。`standqa start` 仅观察一台测试客户端的出站包；只有指定架子并执行 `standqa fit` 才会给该客户端生成临时假头。不会修改或取消原版装备包，不读取或修改 SQLite，不需要资源包。正式的 `/sk`、玩家穿戴和放置逻辑不受影响。
+使用 `standqa` 检查客户端收到的装备、姿势和移动数据。诊断插件支持协议 2225 和 2259，默认不构建。下文的模型校准和录像记录来自 2225。
 
-## 构建
+`standqa start` 仅观察一台测试客户端的出站包；只有指定架子并执行 `standqa fit` 才会给该客户端生成临时假头。不会修改或取消原版装备包，不读取或修改 SQLite，不需要资源包。正式的 `/sk`、玩家穿戴和放置逻辑不受影响。
+
+## 构建与安装
+
+按[构建指南](build.md)准备工具链，在项目根目录运行以下命令。
 
 ```powershell
 cmake --preset windows-release -DENDERSKULL_BUILD_STAND_LAB=ON
@@ -10,7 +14,9 @@ cmake --build --preset windows-release
 ctest --preset windows-release
 ```
 
-Linux 将以上 preset 换为 `linux-release`。仅在本地测试服安装对应产物 `build/26.60/endstone_enderskull_stand_lab.dll` 或 `build/26.60-linux/endstone_enderskull_stand_lab.so`。保留原来的 EnderSkull 插件用于发放测试头颅。诊断指令**只接受服务端控制台**：
+Linux 将以上 preset 换为 `linux-release`。仅在本地测试服安装对应产物 `build/26.60/endstone_enderskull_stand_lab.dll` 或 `build/26.60-linux/endstone_enderskull_stand_lab.so`。保留原来的 EnderSkull 插件用于发放测试头颅。
+
+## 服务端控制台命令
 
 | 指令 | 用途 |
 | --- | --- |
@@ -25,7 +31,7 @@ Linux 将以上 preset 换为 `linux-release`。仅在本地测试服安装对�
 | `standqa fit-off` | 移除假头，继续捕获 |
 | `standqa stop` | 移除假头、停止捕获并显示本轮计数 |
 
-开始时已有一台客户端，可在离开可见范围后回来，或重进，以获得新的 `AddActor`。测试完停服移除诊断 DLL 即可；下一次构建可把选项设回 `OFF`。
+开始时已有一台客户端，可在离开可见范围后回来，或重进，以获得新的 `AddActor`。测试完停服移除诊断插件 即可；下一次构建可把选项设回 `OFF`。
 
 ## 建议验收
 
@@ -55,7 +61,7 @@ Linux 将以上 preset 换为 `linux-release`。仅在本地测试服安装对�
 
 正式接入前不能只验站定姿势。用同一戴头的盔甲架走完 0–12、快速往返切换，并在移动或受击时切姿势；地面、转角和重进都要对照原版。同时确认头颅可取回、无重影，Persona 头饰和染色不变。若目标包含**任意第三方客户端骨骼动画**，需要让头直接继承原实体的 `head` 骨骼；仅从服务器同步预设姿势不能达到该保证。
 
-先确认 2225 实际下发的头槽 NBT、姿势基线和更新，再进入显示阶段；如果不能从出站数据可靠恢复，就需要只读的装备或姿势接口，不用交互次数、物品显示名来补猜。协议结构参考 [Mojang 2225](https://mojang.github.io/bedrock-protocol-docs/1.26.60/) 及 [同版本 gophertunnel 参考实现](https://github.com/Sandertv/gophertunnel/tree/8c30047d86617a56e1f1871e3a1d47ec4f670d99/minecraft/protocol)。
+先确认目标协议实际下发的头槽 NBT、姿势基线和更新，再进入显示阶段；如果不能从出站数据可靠恢复，就需要只读的装备或姿势接口，不用交互次数、物品显示名来补猜。协议结构参考 [Mojang 2225](https://mojang.github.io/bedrock-protocol-docs/1.26.60/) 及 [同版本 gophertunnel 参考实现](https://github.com/Sandertv/gophertunnel/tree/8c30047d86617a56e1f1871e3a1d47ec4f670d99/minecraft/protocol)。
 
 ## 2026-12-01 单客户端实测
 
