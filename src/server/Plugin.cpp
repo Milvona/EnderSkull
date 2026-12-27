@@ -27,8 +27,8 @@ void EnderSkullPlugin::onEnable()
 {
     auto &server = getServer();
     const auto *level = server.getLevel();
-    if (server.getProtocolVersion() != protocol::kVersion || !level) {
-        getLogger().warning(msg::kWorldRequired.get(serverLanguage(server), protocol::kVersion));
+    if (!protocol::supportsProtocol(server.getProtocolVersion()) || !level) {
+        getLogger().warning(msg::kWorldRequired.get(serverLanguage(server)));
         return;
     }
 

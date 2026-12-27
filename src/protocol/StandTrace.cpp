@@ -351,12 +351,15 @@ void spawnTail(Reader &in)
         in.flag();
         in.take(4);
     });
-    if (in.flag()) {  // PassengerOfBlockArguments (2225).
+    if (in.flag()) {  // PassengerOfBlockArguments ends the AddActor payload.
         for (int i = 0; i < 3; ++i) {
             in.var();  // BlockPos (zigzag).
         }
         in.take(20);  // Vec3 offset and two floats.
         in.require(in.byte() <= 2);
+        if (in.left() != 0) {
+            in.take(8 + 16);  // 2259 appends a fixed-width BlockType and PackUUID.
+        }
     }
 }
 

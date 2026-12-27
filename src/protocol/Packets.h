@@ -21,7 +21,11 @@ enum class AvatarForm {
 
 namespace enderskull::protocol {
 
-inline constexpr int kVersion = 2225;
+[[nodiscard]] constexpr bool supportsProtocol(int version) noexcept
+{
+    return version == 2225 || version == 2259;
+}
+
 inline constexpr std::string_view kSkinEngineVersion = "1.26.60";
 inline constexpr ActorId kFirstSyntheticActor = ActorId{1} << 61;
 

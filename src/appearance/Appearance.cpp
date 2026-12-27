@@ -268,7 +268,7 @@ bool protocol::requiresHeadMaskPack(std::string_view payload)
         in.boolean();
     }
     in.boolean();  // Experiments ever toggled.
-    in.boolean();  // Include editor packs.
+    in.byte();  // IncludeEditorPacks (2225) or EditorPackType (2259), not used by the mask.
     return found && in.valid() && in.remaining().empty();
 }
 

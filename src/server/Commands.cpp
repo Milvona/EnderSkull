@@ -1,7 +1,6 @@
 #include "commands/Arguments.h"
 #include "commands/LookupBatch.h"
 #include "commands/Messages.h"
-#include "protocol/Packets.h"
 #include "server/Plugin.h"
 #include "server/ServerAccess.h"
 #include "world/Head.h"
@@ -24,7 +23,7 @@ bool EnderSkullPlugin::onCommand(endstone::CommandSender &sender, const endstone
         return true;
     }
     if (!mStore) {
-        replyError(sender, msg::kWorldRequired, protocol::kVersion);
+        replyError(sender, msg::kWorldRequired);
         return true;
     }
 

@@ -2,7 +2,7 @@
 
 EnderSkull 是一个 Endstone 插件，可把 Bedrock 皮肤、Java 皮肤和 Persona 外观做成可放置的玩家头颅。完整皮肤的普通头颅和 Persona 头颅还可以戴在头盔槽、装备到盔甲架或放进物品展示框。
 
-**运行环境** · Windows x64 或 Linux x86-64 · Endstone 0.11.15 · Bedrock 协议 2225（实测 BDS 1.26.60.6），不限制客户端上报的小版本号
+**运行环境** · Windows x64 或 Linux x86-64 · Bedrock 协议 2225 或 2259，不限制客户端上报的小版本号。按 BDS 版本安装配套的 Endstone（例如 1.26.60.6 对应 0.11.15，1.26.71.1 对应 0.11.18）。两个协议共用插件和存档格式。
 
 ## 安装
 

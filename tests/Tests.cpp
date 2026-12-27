@@ -207,7 +207,9 @@ void testPackets()
                 std::string("\xac\x02\x02\x00\x07\x07\x00\x5b\x07\x07\x00\0\0\0", 14),
             "reveal metadata");
     require(wire::remove(300).payload == "\xd8\x04", "signed unique ID removal");
-    require(wire::kVersion == 2225, "packet fixtures target protocol 2225");
+    require(wire::supportsProtocol(2225) && wire::supportsProtocol(2259) &&
+                !wire::supportsProtocol(2226) && !wire::supportsProtocol(2260),
+            "only supported Bedrock protocols");
 }
 
 void testStore()
@@ -977,6 +979,9 @@ void testHeadMask()
     for (std::size_t size = 0; size < expected.size(); ++size) {
         require(!wire::requiresHeadMaskPack(std::string_view(expected).substr(0, size)), "truncated stack");
     }
+    auto editor = expected;
+    editor.back() = 2;  // EditorPackType::Annotation
+    require(wire::requiresHeadMaskPack(editor), "2259 editor pack type is not a boolean");
     require(!wire::requiresHeadMaskPack(expected + 'x'), "unexpected trailing stack data");
 
     const auto source_skin = fixturePlayerSkin();

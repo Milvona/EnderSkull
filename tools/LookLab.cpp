@@ -195,7 +195,7 @@ class LookLab : public endstone::Plugin {
   public:
     void onEnable() override
     {
-        if (getServer().getProtocolVersion() != protocol::kVersion) {
+        if (!protocol::supportsProtocol(getServer().getProtocolVersion())) {
             return;
         }
         registerEvent(&LookLab::observe, *this, endstone::EventPriority::Monitor, true);
@@ -203,7 +203,7 @@ class LookLab : public endstone::Plugin {
         registerEvent(&LookLab::respawn, *this);
         task_ = getServer().getScheduler().runTaskTimer(*this, [this] { tick(); }, 1, 1);
         getLogger().info(
-            "Look QA: 2225, one vanilla client, console only, no wearer writes or dummy Move packets.");
+            "Look QA: 2225/2259, one vanilla client, console only, no wearer writes or dummy Move packets.");
     }
 
     void onDisable() override
@@ -225,7 +225,7 @@ class LookLab : public endstone::Plugin {
             return false;
         }
         const auto clients = getServer().getOnlinePlayers();
-        if (clients.size() != 1 || getServer().getProtocolVersion() != protocol::kVersion) {
+        if (clients.size() != 1 || !protocol::supportsProtocol(getServer().getProtocolVersion())) {
             sender.sendErrorMessage("Look QA requires exactly one connected client.");
             return true;
         }

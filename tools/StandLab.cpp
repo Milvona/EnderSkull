@@ -188,8 +188,8 @@ class StandLab : public endstone::Plugin {
   public:
     void onEnable() override
     {
-        if (getServer().getProtocolVersion() != protocol::kVersion) {
-            getLogger().warning("StandQA requires protocol {}.", protocol::kVersion);
+        if (!protocol::supportsProtocol(getServer().getProtocolVersion())) {
+            getLogger().warning("StandQA requires protocol 2225 or 2259.");
             return;
         }
         registerEvent(&StandLab::observe, *this, endstone::EventPriority::Monitor, true);

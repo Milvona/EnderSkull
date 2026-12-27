@@ -214,6 +214,17 @@ void testWire()
               events[0].wire_tick == 555,
           "explicit pose zero and the packet tick");
 
+    auto passenger = spawn(703, -173, 8);
+    passenger.append(8 + 16, '\x01');
+    trace.feed(AddActor, passenger);
+    events = trace.take();
+    check(events.size() == 1 && events[0].root && events[0].metadata && events[0].metadata->pose == 8,
+          "2259 passenger block type and pack UUID");
+    passenger.pop_back();
+    trace.feed(AddActor, passenger);
+    events = trace.take();
+    check(events.size() == 1 && !events[0].root, "reject a partial passenger pack UUID");
+
     auto truncated_spawn = spawn(702, -172, 8);
     truncated_spawn.pop_back();  // Required 2225 passenger tail.
     trace.feed(AddActor, truncated_spawn);

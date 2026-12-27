@@ -159,9 +159,9 @@ inline constexpr Text kJavaBusy{"The Java lookup queue is full. Try again shortl
 inline constexpr Text kJavaSearching{"Looking up the Java skin…", "正在查询 Java 皮肤…"};
 inline constexpr Text kJavaTextureHead{"Java Texture Head", "Java 材质头颅"};
 
-inline constexpr Format<int> kWorldRequired{
-    "EnderSkull requires a loaded world and protocol {}.",
-    "EnderSkull 需要已加载的世界和协议 {}。"};
+inline constexpr Text kWorldRequired{
+    "EnderSkull requires a loaded world and protocol 2225 or 2259.",
+    "EnderSkull 需要已加载的世界和协议 2225 或 2259。"};
 inline constexpr Text kOfflineEnabled{
     "Offline Bedrock lookup enabled (Geyser XUID resolution, Minecraft model).",
     "已开启离线 Bedrock 查询（Geyser 解析 XUID，Minecraft 提供模型）。"};
